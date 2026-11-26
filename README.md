@@ -502,6 +502,30 @@ steps:
       every: 2s
 ```
 
+**Data sets: one flow, several test users.** A request can keep named sets of values (its **Data** tab), and each step of a flow picks the one to send it with:
+
+```yaml
+# 01-auth/01-login.pulpo.yaml
+body: |
+  { "rut": "11111111-1", "password": "demo", "channel": "web" }
+datasets:
+  - name: "francisco"
+    description: "Login of a patient"
+    data: {"rut": "{{rutFrancisco}}", "password": "{{passFrancisco}}"}   # secrets stay in the keychain
+  - name: "maria"
+    data: {"rut": "22222222-2"}
+
+# flows/book-a-visit.flow.yaml
+steps:
+  - request: "01-auth/01-login.pulpo.yaml"
+    dataset: "francisco"
+```
+
+- The set's fields replace the same fields of the JSON body (objects merge key by key); what the set leaves out stays as the request has it. They are also `{{variables}}` of that step, for the URL or headers. No set: the request goes as it is.
+- In the flow view each step with data sets has a **Data** selector; the choice is saved in the flow, so git and CI repeat the same test. The report names the step *Login · francisco*.
+- Tests and scripts work as always: a login whose test does `pm.environment.set("token", …)` hands the token to the next step.
+- `pulpo flow run book-a-visit --data 1=maria` changes a step's set for one run (`--data 1=` sends it as the request is); `pulpo mcp` takes the same choices.
+
 - **Let Pulpo chain them.** `pulpo chain <folder> --flow "Order an item"` (or right-click a folder → *Make a flow from this folder…*) finds which response feeds which request: `{{orderId}}` ← `id` of `POST /orders`, `{{token}}` ← `access_token` of the login. The evidence comes from saved examples, the folder's OpenAPI contract and, with `--run`, real responses. Variables already set by request or folder scripts are left to them; the ones nothing provides are listed, with the request in another folder that sets them.
 - In the app, **Flows** in the sidebar shows each flow as a tree; ▶ Run lights each step green or red with its status and time (and the round of a `forEach` or the attempts of a `retry`), and a click shows its response and the values it saved. Drag a step to move it. Right-click a request → *Add to flow…*; a request used by flows shows *In N flows*.
 - Values a flow saves live only while it runs; the environment is not touched. Request scripts keep working as usual. The flow stops at the first failing step; a step whose `if` does not hold is skipped.

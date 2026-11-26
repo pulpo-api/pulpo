@@ -1002,6 +1002,27 @@ async fn move_flow_step(
     flow::save_flow(root, &f).map_err(|e| e.to_string())
 }
 
+/// Chooses the data set a request step of a flow is sent with (`None` = as the request is).
+#[tauri::command]
+async fn set_flow_step_dataset(
+    root: String,
+    flow_id: String,
+    index: usize,
+    dataset: Option<String>,
+) -> Result<flow::Flow, String> {
+    let root = Path::new(&root);
+    let mut f = flow::load_flow(root, &flow_id).map_err(|e| e.to_string())?;
+    match f.steps.get_mut(index) {
+        Some(flow::Step::Request {
+            dataset: chosen, ..
+        }) => {
+            *chosen = dataset.filter(|d| !d.is_empty());
+        }
+        _ => return Err(format!("step {} is not a request", index + 1)),
+    }
+    flow::save_flow(root, &f).map_err(|e| e.to_string())
+}
+
 /// Adds a request at the end of a flow.
 #[tauri::command]
 async fn add_flow_step(
@@ -1030,6 +1051,7 @@ async fn run_flow(
     root: String,
     id: String,
     environment_id: Option<String>,
+    datasets: Option<std::collections::HashMap<String, String>>,
 ) -> Result<flow::FlowReport, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -1039,11 +1061,14 @@ async fn run_flow(
         let mut emit = |event: &flow::StepEvent| {
             let _ = app.emit("flow-step", event);
         };
-        runtime.block_on(flow::run_flow(
+        // Step path → data set for this run ("" = the request as it is).
+        let choices = datasets.unwrap_or_default();
+        runtime.block_on(flow::run_flow_with(
             Path::new(&root),
             &id,
             environment_id.as_deref(),
             &Keychain,
+            &choices,
             &mut emit,
         ))
     })
@@ -1343,6 +1368,7 @@ pub fn run() {
             delete_flow,
             add_flow_step,
             move_flow_step,
+            set_flow_step_dataset,
             graphql_schema,
             ws_connect,
             ws_send,

@@ -422,6 +422,7 @@ mod tests {
             },
         ];
         crate::collection::RequestEntry {
+            datasets: Vec::new(),
             id: "01-live.pulpo.yaml".into(),
             name: "Live".into(),
             protocol: crate::Protocol::Http,

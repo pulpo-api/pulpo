@@ -320,6 +320,7 @@ mod tests {
             operation_name: None,
         });
         RequestEntry {
+            datasets: Vec::new(),
             id: "01-me.pulpo.yaml".into(),
             name: "Me".into(),
             protocol: Protocol::Graphql,

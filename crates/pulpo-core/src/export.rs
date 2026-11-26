@@ -1008,6 +1008,7 @@ mod tests {
         save_request(
             dir.path(),
             &RequestEntry {
+                datasets: Vec::new(),
                 id: "01-users/01-list.pulpo.yaml".into(),
                 name: "List users".into(),
                 protocol: crate::Protocol::Http,
@@ -1028,6 +1029,7 @@ mod tests {
         save_request(
             dir.path(),
             &RequestEntry {
+                datasets: Vec::new(),
                 id: "01-users/02-create.pulpo.yaml".into(),
                 name: "Create user".into(),
                 protocol: crate::Protocol::Http,

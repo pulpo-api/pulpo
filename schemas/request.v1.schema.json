@@ -140,7 +140,21 @@
         "proxy": { "type": "string", "description": "system (HTTP_PROXY and friends, the default), none, or a proxy URL (http://, https://, socks5://). Credentials as {{variables}}." }
       }
     },
-    "timeoutMs": { "type": "integer", "minimum": 1, "deprecated": true, "description": "Old place of settings.timeoutMs; pulpo fmt moves it." }
+    "timeoutMs": { "type": "integer", "minimum": 1, "deprecated": true, "description": "Old place of settings.timeoutMs; pulpo fmt moves it." },
+    "datasets": {
+      "description": "Named sets of values a flow can send the request with: the fields of data go into the JSON body (what a set leaves out stays as the request has it) and are {{variables}} of that step.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": { "type": "string", "description": "Shown in the flow, e.g. francisco" },
+          "description": { "type": "string", "description": "What the set is for, e.g. Login of a patient" },
+          "data": { "type": ["object", "string"], "description": "A JSON object; its values may use the environment's {{variables}}. Text when it is not valid JSON on its own." }
+        }
+      }
+    }
   },
   "if": { "properties": { "protocol": { "const": "http" } } },
   "then": { "required": ["method"] },

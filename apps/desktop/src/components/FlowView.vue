@@ -20,6 +20,8 @@ const selectedPath = ref("");
 const confirmDelete = ref(false);
 const dragFrom = ref<number | null>(null);
 const dropOn = ref<number | null>(null);
+/** Data sets chosen for steps inside subflows: for this run only (their flow keeps its own). */
+const choices = ref<Record<string, string>>({});
 let unlisten: (() => void) | null = null;
 
 async function load() {
@@ -63,7 +65,7 @@ async function run() {
   states.value = {};
   selectedPath.value = "";
   try {
-    const report = await backend.runFlow(props.root, props.flowId, props.environmentId);
+    const report = await backend.runFlow(props.root, props.flowId, props.environmentId, choices.value);
     note.value = report.passed ? t("Flow passed.") : t("Flow failed: see the red step.");
   } catch (e) {
     problem.value = String(e);
@@ -116,6 +118,27 @@ async function onDrop(node: FlowPlanNode) {
   try {
     flow.value = await backend.moveFlowStep(props.root, props.flowId, from, to);
     states.value = {};
+    await load();
+    emit("changed");
+  } catch (e) {
+    problem.value = String(e);
+  }
+}
+
+function datasetOf(node: FlowPlanNode): string {
+  return choices.value[node.path] ?? node.dataset ?? "";
+}
+
+/** A step of this flow keeps its choice in the flow file (and so in git and CI); a step
+ * of a subflow only changes this run. */
+async function chooseDataset(node: FlowPlanNode, dataset: string) {
+  const index = topIndex(node);
+  if (index === null || !backend.setFlowStepDataset) {
+    choices.value = { ...choices.value, [node.path]: dataset };
+    return;
+  }
+  try {
+    flow.value = await backend.setFlowStepDataset(props.root, props.flowId, index, dataset);
     await load();
     emit("changed");
   } catch (e) {
@@ -251,6 +274,26 @@ function prettyBody(body: string): string {
               <span class="status">{{ statusText(node) }}</span>
             </template>
           </button>
+          <label v-if="node.kind === 'request' && (node.datasets?.length || node.dataset)" class="dataset">
+            <span>{{ $t("Data") }}</span>
+            <select
+              :value="datasetOf(node)"
+              :disabled="running"
+              :title="node.depth === 0 ? $t('Saved in the flow') : $t('For this run only: the step belongs to a subflow')"
+              @change="chooseDataset(node, ($event.target as HTMLSelectElement).value)"
+            >
+              <option value="">{{ $t("— the request's values —") }}</option>
+              <option v-for="[name, description] in node.datasets ?? []" :key="name" :value="name">
+                {{ description ? `${name} · ${description}` : name }}
+              </option>
+              <option
+                v-if="datasetOf(node) && !(node.datasets ?? []).some(([name]) => name === datasetOf(node))"
+                :value="datasetOf(node)"
+              >
+                {{ $t("⚠ {0} (not in the request)", { 0: datasetOf(node) }) }}
+              </option>
+            </select>
+          </label>
         </li>
       </ol>
 
@@ -456,6 +499,19 @@ h3 {
   cursor: pointer;
   color: inherit;
   font: inherit;
+}
+.dataset {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0 0 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.dataset select {
+  font-size: 12px;
+  padding: 2px 6px;
+  max-width: 320px;
 }
 .node.group .card {
   border-style: dashed;

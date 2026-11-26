@@ -170,6 +170,69 @@ pub struct RequestEntry {
     pub request: HttpRequest,
     #[serde(default)]
     pub scripts: Scripts,
+    /// Named sets of values a flow can run the request with (B11.4).
+    #[serde(default)]
+    pub datasets: Vec<Dataset>,
+}
+
+/// A named set of values for a request: a login of Francisco, of María…
+/// `data` is JSON text; its fields go into the JSON body (the rest of the body stays)
+/// and are `{{variables}}` of that step. Values may use the environment's variables.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Dataset {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub data: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DatasetFileV1 {
+    name: String,
+    #[serde(default)]
+    description: String,
+    /// A map in the file, or JSON text when it is not valid JSON (`{{id}}` without quotes).
+    #[serde(default)]
+    data: serde_json::Value,
+}
+
+impl From<DatasetFileV1> for Dataset {
+    fn from(file: DatasetFileV1) -> Self {
+        let data = match file.data {
+            serde_json::Value::Null => String::new(),
+            serde_json::Value::String(text) => text,
+            value => serde_json::to_string_pretty(&value).unwrap_or_default(),
+        };
+        Dataset {
+            name: file.name,
+            description: file.description,
+            data,
+        }
+    }
+}
+
+/// Writes the `datasets:` block: valid JSON as a one-line map, anything else as text.
+fn datasets_yaml(datasets: &[Dataset]) -> String {
+    if datasets.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("datasets:\n");
+    for d in datasets {
+        out.push_str(&format!("  - name: {}\n", quote(&d.name)));
+        if !d.description.is_empty() {
+            out.push_str(&format!("    description: {}\n", quote(&d.description)));
+        }
+        let data = match serde_json::from_str::<serde_json::Value>(&d.data) {
+            Ok(value @ serde_json::Value::Object(_)) => value.to_string(),
+            _ if d.data.trim().is_empty() => continue,
+            _ => quote(&d.data),
+        };
+        out.push_str(&format!("    data: {data}\n"));
+    }
+    out
 }
 
 /// Pre-request and test scripts, stored next to the request (or folder) as
@@ -341,6 +404,9 @@ struct RequestFileV1 {
     /// MQTT: client id, credentials, subscriptions.
     #[serde(default)]
     mqtt: Option<crate::mqtt::MqttTarget>,
+    /// Named sets of values for flows.
+    #[serde(default)]
+    datasets: Vec<DatasetFileV1>,
 }
 
 /// GraphQL variables of a request live next to it, as JSON.
@@ -706,6 +772,7 @@ fn request_yaml(entry: &RequestEntry, body: Option<BodyKind>) -> String {
     if !entry.request.cookies {
         out.push_str("cookies: false\n");
     }
+    out.push_str(&datasets_yaml(&entry.datasets));
     out
 }
 
@@ -1318,6 +1385,7 @@ fn load_request_file(root: &Path, path: &Path) -> Result<RequestEntry, Collectio
             mqtt: file.mqtt,
         },
         scripts: read_scripts(path, &stem_of(path))?,
+        datasets: file.datasets.into_iter().map(Dataset::from).collect(),
     })
 }
 
@@ -1392,6 +1460,7 @@ pub fn create_request(
         slugify(name)
     ));
     let entry = RequestEntry {
+        datasets: Vec::new(),
         id: relative_id(root, &file),
         name: name.to_string(),
         protocol: Protocol::Http,
@@ -1571,6 +1640,7 @@ mod tests {
 
     fn sample(id: &str) -> RequestEntry {
         RequestEntry {
+            datasets: Vec::new(),
             id: id.to_string(),
             name: "Create \"order\": no".to_string(),
             protocol: Protocol::Http,

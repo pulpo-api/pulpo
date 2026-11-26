@@ -299,6 +299,7 @@ mod tests {
         let ws = tempfile::tempdir().unwrap();
         init_workspace(ws.path(), "Demo").unwrap();
         let entry = |name: &str, test: &str| RequestEntry {
+            datasets: Vec::new(),
             id: format!("{name}.pulpo.yaml"),
             name: name.into(),
             protocol: Protocol::Http,

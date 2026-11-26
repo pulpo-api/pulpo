@@ -98,8 +98,10 @@ COMMANDS:
                List the flows of the workspace (flows/*.flow.yaml)
     flow show <FLOW> [-w DIR]
                Print a flow as a tree, subflows expanded
-    flow run <FLOW> [-w DIR] [-e ENV] [--junit F] [--html F] [--summary F]
+    flow run <FLOW> [-w DIR] [-e ENV] [--data STEP=SET]... [--junit F] [--html F] [--summary F]
                Run a flow: its requests in order, passing the values it saves.
+               --data 1=maria sends step 1 with the request's data set 'maria'
+               (--data 1= sends it as the request is), for this run only.
                Stops at the first failing step; exits with 1 if it fails.
     mcp [-w DIR]
                Serve the collection to your AI over MCP (stdio): Claude Code,
@@ -731,7 +733,7 @@ fn run_sync(args: &[String]) -> ExitCode {
 
 fn run_flow_command(args: &[String]) -> ExitCode {
     use pulpo_core::flow;
-    const USAGE: &str = "flow: expected ls, show <FLOW> or run <FLOW> [-w DIR] [-e ENV] [--junit F] [--html F] [--summary F]";
+    const USAGE: &str = "flow: expected ls, show <FLOW> or run <FLOW> [-w DIR] [-e ENV] [--data STEP=SET] [--junit F] [--html F] [--summary F]";
     let Some(action) = args.first() else {
         return usage_error(USAGE);
     };
@@ -739,6 +741,7 @@ fn run_flow_command(args: &[String]) -> ExitCode {
     let mut dir = PathBuf::from(".");
     let mut env_name: Option<String> = None;
     let mut outputs: Vec<(String, PathBuf)> = Vec::new();
+    let mut choices: std::collections::HashMap<String, String> = Default::default();
     let mut rest = args.iter().skip(1);
     while let Some(arg) = rest.next() {
         match arg.as_str() {
@@ -749,6 +752,12 @@ fn run_flow_command(args: &[String]) -> ExitCode {
             "-e" | "--env" => match rest.next() {
                 Some(e) => env_name = Some(e.clone()),
                 None => return usage_error("flow: -e needs an ENV"),
+            },
+            "-d" | "--data" => match rest.next().and_then(|c| c.split_once('=')) {
+                Some((step, set)) if !step.trim().is_empty() => {
+                    choices.insert(step.trim().to_string(), set.trim().to_string());
+                }
+                _ => return usage_error("flow: --data needs STEP=SET, like 1=maria"),
             },
             flag @ ("--junit" | "--html" | "--summary") => match rest.next() {
                 Some(f) => outputs.push((flag.to_string(), PathBuf::from(f))),
@@ -782,21 +791,34 @@ fn run_flow_command(args: &[String]) -> ExitCode {
                     let indent = "    ".repeat(node.depth);
                     let line = match node.kind.as_str() {
                         "flow" => format!("{indent}{} ↳ flow {}", node.path, node.name),
-                        _ => format!(
-                            "{indent}{} {:<7} {}  {}{}{}",
-                            node.path,
-                            node.method,
-                            node.name,
-                            node.url,
-                            if node.save.is_empty() {
-                                String::new()
-                            } else {
-                                format!("  → saves {}", node.save.join(", "))
-                            },
-                            node.expect
-                                .map(|s| format!("  (expects {s})"))
-                                .unwrap_or_default()
-                        ),
+                        _ => {
+                            format!(
+                                "{indent}{} {:<7} {}  {}{}{}",
+                                node.path,
+                                node.method,
+                                node.name,
+                                node.url,
+                                if node.save.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!("  → saves {}", node.save.join(", "))
+                                },
+                                node.expect
+                                    .map(|s| format!("  (expects {s})"))
+                                    .unwrap_or_default()
+                            ) + &match (&node.dataset, node.datasets.is_empty()) {
+                                (Some(set), _) => format!("  [data: {set}]"),
+                                (None, false) => format!(
+                                    "  [data sets: {}]",
+                                    node.datasets
+                                        .iter()
+                                        .map(|(n, _)| n.as_str())
+                                        .collect::<Vec<_>>()
+                                        .join(", ")
+                                ),
+                                (None, true) => String::new(),
+                            }
+                        }
                     };
                     println!("{line}");
                     if let Some(problem) = node.problem {
@@ -849,11 +871,12 @@ fn run_flow_command(args: &[String]) -> ExitCode {
                     }
                 }
             };
-            let result = runtime.block_on(flow::run_flow(
+            let result = runtime.block_on(flow::run_flow_with(
                 &dir,
                 &target,
                 environment_id.as_deref(),
                 &Keychain,
+                &choices,
                 &mut print,
             ));
             let report = match result {

@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { HTTP_METHODS, bodyMode, isEventStream, isGrpcUrl, isMqtt, isWebSocketUrl, type HttpRequest } from "../core";
-import type { InheritedAuth, InheritedSettings, Scripts } from "../workspace";
+import type { Dataset, InheritedAuth, InheritedSettings, Scripts } from "../workspace";
+import DatasetsEditor from "./DatasetsEditor.vue";
 import type { Header } from "../core";
 import HeadersEditor from "./HeadersEditor.vue";
 import { automaticHeaders } from "../autoHeaders";
@@ -36,6 +37,8 @@ const props = defineProps<{
   environmentId: string;
 }>();
 const emit = defineEmits<{ send: []; save: [] }>();
+/** Named sets of values for flows (B11.4). */
+const datasets = defineModel<Dataset[] | undefined>("datasets");
 
 /** A curl pasted into the URL bar fills the whole request (method, headers, body, auth). */
 function pasteCurl(text: string): boolean {
@@ -46,7 +49,7 @@ function pasteCurl(text: string): boolean {
   return true;
 }
 
-const tab = ref<"params" | "auth" | "body" | "headers" | "settings" | "pre" | "test" | "examples">(
+const tab = ref<"params" | "auth" | "body" | "headers" | "settings" | "pre" | "test" | "examples" | "data">(
   props.request.graphql || !(props.request.method === "GET" || splitUrl(props.request.url).params.length) ? "body" : "params",
 );
 /** `ws://`/`wss://`: no method or Send; the Body tab holds the saved messages. */
@@ -246,6 +249,9 @@ const inheritedCount = computed(
       <button :class="{ on: tab === 'test' }" @click="tab = 'test'">
         {{ $t("Tests") }} <span v-if="scripts.test.trim()" class="dot"></span>
       </button>
+      <button :class="{ on: tab === 'data' }" :title="$t('Data sets to run this request with in a flow')" @click="tab = 'data'">
+        {{ $t("Data") }} <span v-if="datasets?.length" class="count">{{ datasets.length }}</span>
+      </button>
       <span class="spacer"></span>
       <span class="kbd">{{ $t("Ctrl ↵ to send") }}</span>
     </div>
@@ -260,6 +266,8 @@ const inheritedCount = computed(
       :environment-id="environmentId"
       :settings="effectiveSettings"
     />
+
+    <DatasetsEditor v-else-if="tab === 'data'" v-model="datasets" :body="request.body" @save="emit('save')" />
 
     <ExamplesEditor
       v-else-if="tab === 'examples'"

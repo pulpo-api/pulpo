@@ -500,6 +500,7 @@ pub fn to_flow(chain: &Chain, name: &str) -> Flow {
             .steps
             .iter()
             .map(|s| Step::Request {
+                dataset: None,
                 request: s.id.clone(),
                 name: None,
                 save: saves.remove(&s.id).unwrap_or_default(),
@@ -604,6 +605,7 @@ mod tests {
         save_request(
             root,
             &RequestEntry {
+                datasets: Vec::new(),
                 id: id.into(),
                 name: name.into(),
                 protocol: crate::Protocol::Http,

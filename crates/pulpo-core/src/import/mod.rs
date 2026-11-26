@@ -389,6 +389,7 @@ fn write_nodes(
                 collection::save_request(
                     root,
                     &RequestEntry {
+                        datasets: Vec::new(),
                         id: created.id,
                         name: name.clone(),
                         protocol,

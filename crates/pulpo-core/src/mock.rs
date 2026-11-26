@@ -459,6 +459,7 @@ mod tests {
         save_request(
             root,
             &RequestEntry {
+                datasets: Vec::new(),
                 id: id.into(),
                 name: name.into(),
                 protocol: crate::Protocol::Http,

@@ -878,6 +878,7 @@ mod tests {
             "Bearer {{token}}",
         ));
         RequestEntry {
+            datasets: Vec::new(),
             id: id.into(),
             name: id.into(),
             protocol: Protocol::Http,
@@ -925,6 +926,7 @@ mod tests {
         init_workspace(ws.path(), "Demo").unwrap();
         let store = MemoryStore::default();
         let plain = |id: &str, path: &str| RequestEntry {
+            datasets: Vec::new(),
             id: id.into(),
             name: id.into(),
             protocol: Protocol::Http,
@@ -981,6 +983,7 @@ mod tests {
         )
         .unwrap();
         let request = RequestEntry {
+            datasets: Vec::new(),
             id: "01-me.pulpo.yaml".into(),
             name: "me".into(),
             protocol: Protocol::Http,
@@ -1338,6 +1341,7 @@ mod tests {
         let mut request = HttpRequest::new(HttpMethod::Get, format!("{base}/api"));
         request.auth = Some(http::Auth::OAuth2(config));
         RequestEntry {
+            datasets: Vec::new(),
             id: "01-api.pulpo.yaml".into(),
             name: "api".into(),
             protocol: Protocol::Http,

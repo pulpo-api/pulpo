@@ -861,6 +861,7 @@ mod tests {
             let mut request = HttpRequest::new(HttpMethod::Get, "https://api.example/me");
             request.auth = Some(auth);
             let entry = RequestEntry {
+                datasets: Vec::new(),
                 id: "01-me.pulpo.yaml".into(),
                 name: "me".into(),
                 protocol: crate::Protocol::Http,

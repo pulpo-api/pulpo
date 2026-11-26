@@ -1142,6 +1142,7 @@ mod tests {
             ..Default::default()
         }));
         let entry = RequestEntry {
+            datasets: Vec::new(),
             id: "01-me.pulpo.yaml".into(),
             name: "me".into(),
             protocol: crate::Protocol::Http,

@@ -71,6 +71,9 @@ pub enum Step {
         /// A label for this step, when the request's own name is not enough.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
+        /// Which of the request's data sets to send it with; none = as the request is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dataset: Option<String>,
         /// Variable → JSONPath into the response body.
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         save: BTreeMap<String, String>,
@@ -110,6 +113,7 @@ impl Step {
         Step::Request {
             request: id.to_string(),
             name: None,
+            dataset: None,
             save: BTreeMap::new(),
             expect: None,
             retry: None,
@@ -341,6 +345,7 @@ pub fn to_yaml(flow: &Flow) -> String {
         match step {
             Step::Request {
                 name,
+                dataset,
                 save,
                 expect,
                 retry,
@@ -348,6 +353,9 @@ pub fn to_yaml(flow: &Flow) -> String {
             } => {
                 if let Some(name) = name {
                     out.push_str(&format!("    name: {}\n", quote(name)));
+                }
+                if let Some(dataset) = dataset {
+                    out.push_str(&format!("    dataset: {}\n", quote(dataset)));
                 }
                 if !save.is_empty() {
                     out.push_str("    save:\n");
@@ -437,6 +445,12 @@ pub struct PlanNode {
     /// Why the step cannot run (missing request, a cycle…).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
+    /// Data sets of the request: name and description.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub datasets: Vec<(String, String)>,
+    /// The data set the step runs with, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dataset: Option<String>,
 }
 
 /// The expanded steps of a flow, in order.
@@ -483,6 +497,7 @@ fn expand(
             Step::Request {
                 request,
                 name,
+                dataset,
                 save,
                 expect,
                 retry,
@@ -490,6 +505,15 @@ fn expand(
             } => {
                 let found = collection::load_request(root, request).ok();
                 let bad_retry = retry.as_ref().and_then(|r| duration(&r.every).err());
+                let datasets: Vec<(String, String)> = found
+                    .as_ref()
+                    .map(|e| {
+                        e.datasets
+                            .iter()
+                            .map(|d| (d.name.clone(), d.description.clone()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 out.push(PlanNode {
                     retry: retry
                         .as_ref()
@@ -521,6 +545,8 @@ fn expand(
                         .is_none()
                         .then(|| format!("no request {request} in the collection"))
                         .or(bad_retry),
+                    datasets,
+                    dataset: dataset.clone(),
                     ..base
                 });
             }
@@ -619,6 +645,63 @@ impl FlowReport {
     }
 }
 
+/// Puts the fields of `over` into `base`: objects merge key by key, anything else replaces.
+fn merge_json(base: &mut serde_json::Value, over: &serde_json::Value) {
+    match (base, over) {
+        (serde_json::Value::Object(base), serde_json::Value::Object(over)) => {
+            for (key, value) in over {
+                match base.get_mut(key) {
+                    Some(slot) => merge_json(slot, value),
+                    None => {
+                        base.insert(key.clone(), value.clone());
+                    }
+                }
+            }
+        }
+        (base, over) => *base = over.clone(),
+    }
+}
+
+/// Applies a data set to a request: its fields go into the JSON body (what the set does not
+/// have stays as the request has it) and come back as variables of the step.
+pub fn apply_dataset(
+    entry: &mut RequestEntry,
+    name: &str,
+    vars: &HashMap<String, String>,
+) -> Result<crate::data::Row, String> {
+    let set = entry
+        .datasets
+        .iter()
+        .find(|d| d.name == name)
+        .ok_or_else(|| format!("no data set {name} in {}", entry.name))?;
+    let data: serde_json::Value = if set.data.trim().is_empty() {
+        serde_json::Value::Object(Default::default())
+    } else {
+        serde_json::from_str(&set.data).or_else(|_| {
+            // `{"id": {{userId}}}` is JSON only once its variables are in.
+            let mut missing = std::collections::BTreeSet::new();
+            let resolved = crate::variables::resolve_text(&set.data, vars, &mut missing);
+            serde_json::from_str(&resolved)
+                .map_err(|e| format!("data set {name}: its data is not a JSON object ({e})"))
+        })?
+    };
+    let serde_json::Value::Object(fields) = &data else {
+        return Err(format!("data set {name}: its data is not a JSON object"));
+    };
+    if let Some(body) = &entry.request.body {
+        if let Ok(mut json @ serde_json::Value::Object(_)) =
+            serde_json::from_str::<serde_json::Value>(body)
+        {
+            merge_json(&mut json, &data);
+            entry.request.body = serde_json::to_string_pretty(&json).ok();
+        }
+    }
+    Ok(fields
+        .iter()
+        .map(|(k, v)| (k.clone(), value_text(v)))
+        .collect())
+}
+
 fn value_text(value: &serde_json::Value) -> String {
     match value {
         serde_json::Value::String(s) => s.clone(),
@@ -634,6 +717,8 @@ struct Runner<'a> {
     session: Session,
     /// Values saved by the flow and the current `forEach` items.
     vars: crate::data::Row,
+    /// Step path → data set chosen for this run ("" = the request as it is).
+    choices: HashMap<String, String>,
     nodes: Vec<PlanNode>,
     report: FlowReport,
     failed: bool,
@@ -801,6 +886,7 @@ impl Runner<'_> {
     ) {
         let Step::Request {
             request,
+            dataset,
             save,
             expect,
             retry,
@@ -809,12 +895,17 @@ impl Runner<'_> {
         else {
             return;
         };
+        let dataset = match self.choices.get(path) {
+            Some(choice) if choice.is_empty() => None,
+            Some(choice) => Some(choice.clone()),
+            None => dataset.clone(),
+        };
         let event = StepEvent {
             path: path.to_string(),
             iteration: iteration.clone(),
             ..Default::default()
         };
-        let entry: RequestEntry = match collection::load_request(self.root, request) {
+        let mut entry: RequestEntry = match collection::load_request(self.root, request) {
             Ok(entry) => entry,
             Err(e) => {
                 return self.emit(
@@ -826,6 +917,27 @@ impl Runner<'_> {
                     },
                 )
             }
+        };
+        // The data set's values win over the flow's for this step only.
+        let mut step_vars = self.vars.clone();
+        if let Some(set) = &dataset {
+            match apply_dataset(&mut entry, set, &self.condition_vars()) {
+                Ok(fields) => step_vars.extend(fields),
+                Err(e) => {
+                    return self.emit(
+                        on_step,
+                        StepEvent {
+                            state: "failed".into(),
+                            note: Some(e),
+                            ..event
+                        },
+                    )
+                }
+            }
+        }
+        let label = match &dataset {
+            Some(set) => format!("{} · {set}", entry.name),
+            None => entry.name.clone(),
         };
         let times = retry.as_ref().map(|r| r.times.max(1)).unwrap_or(1);
         let every = retry
@@ -841,13 +953,13 @@ impl Runner<'_> {
                 ..event.clone()
             });
             let options = RunOptions {
-                data: self.vars.clone(),
+                data: step_vars.clone(),
                 ..Default::default()
             };
             let mut run_report = run::run_in(self.root, &entry, &mut self.session, &options).await;
             run_report.name = match &iteration {
-                Some(i) => format!("{path} · {} ({i})", entry.name),
-                None => format!("{path} · {}", entry.name),
+                Some(i) => format!("{path} · {label} ({i})"),
+                None => format!("{path} · {label}"),
             };
             self.last_status = run_report.response.as_ref().map(|r| r.status);
             if let (Some(want), Some(response)) =
@@ -930,6 +1042,19 @@ pub async fn run_flow(
     store: &dyn SecretStore,
     on_step: &mut (dyn FnMut(&StepEvent) + Send),
 ) -> Result<FlowReport, String> {
+    run_flow_with(root, id, environment_id, store, &HashMap::new(), on_step).await
+}
+
+/// Runs a flow choosing, for some steps (by path, `"2"` or `"1.3"`), the data set to send
+/// the request with; `""` sends it as the request is. Other steps use the flow's choice.
+pub async fn run_flow_with(
+    root: &Path,
+    id: &str,
+    environment_id: Option<&str>,
+    store: &dyn SecretStore,
+    choices: &HashMap<String, String>,
+    on_step: &mut (dyn FnMut(&StepEvent) + Send),
+) -> Result<FlowReport, String> {
     let flow = load_flow(root, id).map_err(|e| e.to_string())?;
     let nodes = plan(root, id).map_err(|e| e.to_string())?;
     if let Some(bad) = nodes.iter().find(|n| n.problem.is_some()) {
@@ -946,6 +1071,7 @@ pub async fn run_flow(
         root,
         session,
         vars: HashMap::new(),
+        choices: choices.clone(),
         nodes,
         report: FlowReport {
             flow: flow.name.clone(),
@@ -1044,6 +1170,7 @@ mod tests {
         save_request(
             root,
             &RequestEntry {
+                datasets: Vec::new(),
                 id: id.into(),
                 name: name.into(),
                 protocol: crate::Protocol::Http,
@@ -1087,6 +1214,7 @@ mod tests {
                 name: "Log in".into(),
                 description: String::new(),
                 steps: vec![Step::Request {
+                    dataset: None,
                     request: "01-login.pulpo.yaml".into(),
                     name: None,
                     save,
@@ -1111,6 +1239,7 @@ mod tests {
                         control: Control::default(),
                     },
                     Step::Request {
+                        dataset: None,
                         request: "02-me.pulpo.yaml".into(),
                         name: Some("Profile".into()),
                         save: BTreeMap::new(),
@@ -1200,6 +1329,7 @@ mod tests {
                 description: String::new(),
                 steps: vec![
                     Step::Request {
+                        dataset: None,
                         request: "03-again.pulpo.yaml".into(),
                         name: None,
                         save: BTreeMap::new(),
@@ -1208,6 +1338,7 @@ mod tests {
                         control: Control::default(),
                     },
                     Step::Request {
+                        dataset: None,
                         request: "02-me.pulpo.yaml".into(),
                         name: None,
                         save: BTreeMap::new(),
@@ -1255,6 +1386,7 @@ mod tests {
                 name: "Gone".into(),
                 description: String::new(),
                 steps: vec![Step::Request {
+                    dataset: None,
                     request: "99-nope.pulpo.yaml".into(),
                     name: None,
                     save: BTreeMap::new(),
@@ -1440,5 +1572,193 @@ steps:
             .await
             .unwrap_err();
         assert!(error.contains("not a duration"), "{error}");
+    }
+
+    /// Answers `{"line", "token", "body"}`: the request line, its X-Token and its JSON body.
+    async fn echo() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
+                let mut buffer = vec![0u8; 16384];
+                let n = socket.read(&mut buffer).await.unwrap_or(0);
+                let text = String::from_utf8_lossy(&buffer[..n]).to_string();
+                let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+                let token = head
+                    .lines()
+                    .find_map(|l| {
+                        l.to_ascii_lowercase()
+                            .strip_prefix("x-token: ")
+                            .map(String::from)
+                    })
+                    .unwrap_or_default();
+                let reply = serde_json::json!({
+                    "line": head.lines().next().unwrap_or_default(),
+                    "token": token,
+                    "body": serde_json::from_str::<serde_json::Value>(body).unwrap_or_default(),
+                })
+                .to_string();
+                let answer = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+                let _ = socket.write_all(answer.as_bytes()).await;
+            }
+        });
+        format!("http://{address}")
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn runs_a_step_with_the_chosen_data_set() {
+        use crate::collection::{load_request, Dataset};
+        use crate::environment::{create_environment, save_environment, Variable};
+
+        let base = echo().await;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        init_workspace(root, "Medy").unwrap();
+        let store = MemoryStore::default();
+        let mut env = create_environment(root, "Local", &store).unwrap();
+        env.variables = vec![Variable {
+            name: "rutFrancisco".into(),
+            value: "11111111-1".into(),
+            secret: false,
+            has_value: true,
+        }];
+        save_environment(root, &env, &store).unwrap();
+
+        let mut login = HttpRequest::new(HttpMethod::Post, format!("{base}/login"));
+        login
+            .headers
+            .push(crate::http::Header::new("Content-Type", "application/json"));
+        login.body = Some(r#"{"rut": "0", "password": "demo", "canal": "web"}"#.into());
+        save_request(
+            root,
+            &RequestEntry {
+                id: "01-login.pulpo.yaml".into(),
+                name: "Login".into(),
+                protocol: crate::Protocol::Http,
+                request: login,
+                scripts: Scripts {
+                    pre: String::new(),
+                    test: "pm.environment.set('token', 'tk-' + pm.response.json().body.rut);"
+                        .into(),
+                },
+                datasets: vec![
+                    Dataset {
+                        name: "francisco".into(),
+                        description: "Datos de login".into(),
+                        data: r#"{"rut": "{{rutFrancisco}}", "password": "p1"}"#.into(),
+                    },
+                    Dataset {
+                        name: "maria".into(),
+                        description: String::new(),
+                        data: r#"{"rut": "22222222-2"}"#.into(),
+                    },
+                ],
+            },
+        )
+        .unwrap();
+        let mut me = HttpRequest::new(HttpMethod::Get, format!("{base}/me"));
+        me.headers
+            .push(crate::http::Header::new("X-Token", "{{token}}"));
+        save_request(
+            root,
+            &RequestEntry {
+                id: "02-me.pulpo.yaml".into(),
+                name: "Me".into(),
+                protocol: crate::Protocol::Http,
+                request: me,
+                scripts: Scripts::default(),
+                datasets: Vec::new(),
+            },
+        )
+        .unwrap();
+        // The data sets survive the file.
+        let loaded = load_request(root, "01-login.pulpo.yaml").unwrap();
+        assert_eq!(loaded.datasets.len(), 2);
+        assert_eq!(loaded.datasets[0].description, "Datos de login");
+        assert!(loaded.datasets[0].data.contains("{{rutFrancisco}}"));
+
+        let mut first = Step::request("01-login.pulpo.yaml");
+        if let Step::Request { dataset, .. } = &mut first {
+            *dataset = Some("francisco".into());
+        }
+        let flow = save_flow(
+            root,
+            &Flow {
+                id: String::new(),
+                version: 1,
+                name: "Login and me".into(),
+                description: String::new(),
+                steps: vec![first, Step::request("02-me.pulpo.yaml")],
+            },
+        )
+        .unwrap();
+        assert!(to_yaml(&load_flow(root, &flow.id).unwrap()).contains("dataset: \"francisco\""));
+        let nodes = plan(root, &flow.id).unwrap();
+        assert_eq!(nodes[0].dataset.as_deref(), Some("francisco"));
+        assert_eq!(nodes[0].datasets.len(), 2);
+
+        let run = |choices: Vec<(&str, &str)>| {
+            let choices: HashMap<String, String> = choices
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            let (root, id, env_id, store) = (root, flow.id.clone(), env.id.clone(), &store);
+            async move {
+                run_flow_with(root, &id, Some(&env_id), store, &choices, &mut |_| {})
+                    .await
+                    .unwrap()
+            }
+        };
+        let body = |report: &FlowReport, i: usize| -> serde_json::Value {
+            let response = report.steps[i]
+                .report
+                .as_ref()
+                .unwrap()
+                .response
+                .as_ref()
+                .unwrap();
+            serde_json::from_str(&response.body).unwrap()
+        };
+
+        // The flow's choice: the set's fields replace the body's, the rest stays, the
+        // environment fills the set's variables, and the test's token reaches the next step.
+        let report = run(vec![]).await;
+        assert!(report.passed, "{report:?}");
+        let sent = body(&report, 0);
+        assert_eq!(
+            sent["body"],
+            serde_json::json!({"rut": "11111111-1", "password": "p1", "canal": "web"})
+        );
+        assert!(report.steps[0]
+            .report
+            .as_ref()
+            .unwrap()
+            .name
+            .contains("Login · francisco"));
+        assert_eq!(body(&report, 1)["token"], "tk-11111111-1");
+
+        // Chosen before running: another set, or the request as it is.
+        let report = run(vec![("1", "maria")]).await;
+        assert_eq!(
+            body(&report, 0)["body"],
+            serde_json::json!({"rut": "22222222-2", "password": "demo", "canal": "web"})
+        );
+        assert_eq!(body(&report, 1)["token"], "tk-22222222-2");
+        let report = run(vec![("1", "")]).await;
+        assert_eq!(body(&report, 0)["body"]["rut"], "0");
+
+        // A set the request does not have fails the step and stops the flow.
+        let report = run(vec![("1", "nobody")]).await;
+        assert!(!report.passed);
+        assert_eq!(
+            report.steps[0].note.as_deref(),
+            Some("no data set nobody in Login")
+        );
     }
 }

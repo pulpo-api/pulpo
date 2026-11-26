@@ -161,6 +161,7 @@ fn tools() -> Value {
             "description": "Run a flow step by step, passing the values it saves; stops at the first failing step.",
             "inputSchema": { "type": "object", "properties": {
                 "id": { "type": "string", "description": "Flow id (see list_flows)." },
+                "data": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Step path → data set of its request for this run, e.g. { \"1\": \"maria\" }; \"\" sends the request as it is. list_flows shows each step's data sets." },
                 "environment": env, "confirmProduction": confirm
             }, "required": ["id"] }
         },
@@ -175,6 +176,7 @@ fn tools() -> Value {
                     "request": { "type": "string", "description": "Request id" },
                     "flow": { "type": "string", "description": "Or a flow id, to reuse it" },
                     "name": { "type": "string" },
+                    "dataset": { "type": "string", "description": "Name of one of the request's data sets to send it with" },
                     "save": { "type": "object", "additionalProperties": { "type": "string" }, "description": "variable: JSONPath, e.g. { \"token\": \"$.data.token\" }" },
                     "expect": { "type": "object", "properties": { "status": { "type": "integer" } } },
                     "wait": { "type": "string", "description": "Or a pause: 500ms, 2s, 1m" },
@@ -420,7 +422,22 @@ impl<'a> Server<'a> {
                                 node.method.clone()
                             },
                             node.name,
-                            node.problem.map(|p| format!(" ✗ {p}")).unwrap_or_default()
+                            match (&node.dataset, node.datasets.is_empty()) {
+                                (Some(set), _) => format!(" [data: {set}]"),
+                                (None, false) => format!(
+                                    " [data sets: {}]",
+                                    node.datasets
+                                        .iter()
+                                        .map(|(n, d)| if d.is_empty() {
+                                            n.clone()
+                                        } else {
+                                            format!("{n} ({d})")
+                                        })
+                                        .collect::<Vec<_>>()
+                                        .join(", ")
+                                ),
+                                (None, true) => String::new(),
+                            } + &node.problem.map(|p| format!(" ✗ {p}")).unwrap_or_default()
                         ));
                     }
                 }
@@ -429,11 +446,21 @@ impl<'a> Server<'a> {
             "run_flow" => {
                 let id = arg(args, "id").ok_or("id is required")?;
                 let env = self.environment(args)?;
-                let report = self.runtime.block_on(crate::flow::run_flow(
+                let choices: std::collections::HashMap<String, String> = args
+                    .get("data")
+                    .and_then(|d| d.as_object())
+                    .map(|d| {
+                        d.iter()
+                            .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let report = self.runtime.block_on(crate::flow::run_flow_with(
                     &self.root,
                     id,
                     env.as_ref().map(|(id, _)| id.as_str()),
                     self.store,
+                    &choices,
                     &mut |_| {},
                 ))?;
                 let mut out = format!(

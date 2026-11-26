@@ -29,6 +29,16 @@ export interface RequestEntry {
   protocol: Protocol;
   request: HttpRequest;
   scripts: Scripts;
+  /** Named sets of values a flow can send the request with (B11.4). */
+  datasets?: Dataset[];
+}
+
+/** A login of Francisco, of María…: `data` is JSON text whose fields go into the JSON body
+ * and are `{{variables}}` of the step. */
+export interface Dataset {
+  name: string;
+  description: string;
+  data: string;
 }
 
 export interface TestResult {
@@ -586,6 +596,10 @@ export interface FlowPlanNode {
   save: string[];
   expect: number | null;
   problem?: string;
+  /** Data sets of the request: [name, description]. */
+  datasets?: [string, string][];
+  /** The data set the flow sends the step with. */
+  dataset?: string;
 }
 
 export interface FlowStepEvent {
@@ -724,8 +738,15 @@ export function canonicalRequest(r: HttpRequest): HttpRequest {
 }
 
 export function toEntry(node: Extract<TreeNode, { type: "request" }>): RequestEntry {
-  const { id, name, protocol, request, scripts } = node;
-  return clone({ id, name, protocol, request: canonicalRequest(request), scripts: scripts ?? { pre: "", test: "" } });
+  const { id, name, protocol, request, scripts, datasets } = node;
+  return clone({
+    id,
+    name,
+    protocol,
+    request: canonicalRequest(request),
+    scripts: scripts ?? { pre: "", test: "" },
+    datasets: datasets ?? [],
+  });
 }
 
 /** Where the workspace lives: real files in the desktop app, memory in the browser preview. */
@@ -818,6 +839,8 @@ export interface WorkspaceBackend {
   deleteFlow?(root: string, id: string): Promise<void>;
   addFlowStep?(root: string, flowId: string, requestId: string): Promise<Flow>;
   moveFlowStep?(root: string, flowId: string, from: number, to: number): Promise<Flow>;
+  /** Saves the data set a top-level request step is sent with ("" = the request as it is). */
+  setFlowStepDataset?(root: string, flowId: string, index: number, dataset: string): Promise<Flow>;
   /** What the mock server would answer for a folder (`""` = the workspace). */
   mockRoutes?(root: string, folder: string): Promise<MockRoute[]>;
   mockStart?(root: string, folder: string, port: number): Promise<{ url: string; folder: string }>;
@@ -837,7 +860,8 @@ export interface WorkspaceBackend {
   /** The schema of a GraphQL endpoint: cached (`refresh` false) or asked again. */
   graphqlSchema?(root: string, entry: RequestEntry, environmentId: string, refresh: boolean): Promise<GraphqlSchema | null>;
   flowUsage?(root: string): Promise<Record<string, string[]>>;
-  runFlow?(root: string, id: string, environmentId: string): Promise<FlowReport>;
+  /** `datasets`: step path → data set for this run ("" = the request as it is). */
+  runFlow?(root: string, id: string, environmentId: string, datasets?: Record<string, string>): Promise<FlowReport>;
   onFlowStep?(handler: (event: FlowStepEvent) => void): Promise<() => void>;
   /** Desktop only: the pulpo:// link to a request. */
   requestLink?(root: string, requestId: string): Promise<string>;
@@ -979,6 +1003,8 @@ const tauriBackend: WorkspaceBackend = {
   deleteFlow: (root, id) => invoke<void>("delete_flow", { root, id }),
   addFlowStep: (root, flowId, requestId) => invoke<Flow>("add_flow_step", { root, flowId, requestId }),
   moveFlowStep: (root, flowId, from, to) => invoke<Flow>("move_flow_step", { root, flowId, from, to }),
+  setFlowStepDataset: (root, flowId, index, dataset) =>
+    invoke<Flow>("set_flow_step_dataset", { root, flowId, index, dataset: dataset || null }),
   graphqlSchema: (root, entry, environmentId, refresh) =>
     invoke<GraphqlSchema | null>("graphql_schema", { root, entry, environmentId: environmentId || null, refresh }),
   soapOperations: (root, wsdl) => invoke<SoapOperation[]>("soap_operations", { root, wsdl }),
@@ -1066,8 +1092,8 @@ const tauriBackend: WorkspaceBackend = {
     };
   },
   flowUsage: (root) => invoke<Record<string, string[]>>("flow_usage", { root }),
-  runFlow: (root, id, environmentId) =>
-    invoke<FlowReport>("run_flow", { root, id, environmentId: environmentId || null }),
+  runFlow: (root, id, environmentId, datasets) =>
+    invoke<FlowReport>("run_flow", { root, id, environmentId: environmentId || null, datasets: datasets ?? null }),
   async onFlowStep(handler) {
     const { listen } = await import("@tauri-apps/api/event");
     return listen<FlowStepEvent>("flow-step", (event) => handler(event.payload));

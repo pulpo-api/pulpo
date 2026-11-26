@@ -900,6 +900,7 @@ service Echo {
         );
         r.grpc.as_mut().unwrap().proto_files = vec!["protos/echo.proto".into()];
         let entry = crate::collection::RequestEntry {
+            datasets: Vec::new(),
             id: "01-say.pulpo.yaml".into(),
             name: "Say".into(),
             protocol: crate::Protocol::Http,

@@ -418,6 +418,7 @@ mod tests {
         save_request(
             root,
             &RequestEntry {
+                datasets: Vec::new(),
                 id: "01-create.pulpo.yaml".into(),
                 name: "Create order".into(),
                 protocol: crate::Protocol::Http,

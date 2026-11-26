@@ -1201,6 +1201,7 @@ onBeforeUnmount(() => {
         ref="requestEditor"
         :key="selected.id"
         :request="selected.request"
+        v-model:datasets="selected.datasets"
         :scripts="selected.scripts"
         :sending="result.sending"
         :supported="['http', 'graphql', 'websocket', 'sse', 'grpc', 'soap', 'socketio', 'mqtt'].includes(selected.protocol) || isWebSocketUrl(selected.request.url) || isMqtt(selected.request)"
