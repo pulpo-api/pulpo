@@ -213,7 +213,7 @@ pub async fn start(
     })
 }
 
-const NOT_OPEN: &str = "The Pulpo app is not open on this workspace, or \"Let my AI see the app\" is off. Ask the person to open the workspace in Pulpo and turn it on (the AI button in the top bar).";
+const NOT_OPEN: &str = "The Pulpo app is not open on this workspace, or \"Let my AI see the app\" is off. Ask the person to open the workspace in Pulpo and turn it on (the ✦ button of the sidebar, \"Your AI\").";
 
 async fn call(root: &Path, method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
     let found = discovery(root).ok_or(NOT_OPEN)?;

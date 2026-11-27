@@ -650,7 +650,7 @@ impl<'a> Server<'a> {
                 let mut app = state.get("app").cloned().ok_or(NO_APP_STATE)?;
                 if let Some(results) = app.get_mut("results").and_then(|r| r.as_object_mut()) {
                     for result in results.values_mut() {
-                        shorten_result(result, false);
+                        shorten_result(result, false, "see app_response");
                     }
                 }
                 if let Some(run) = state.get("lastFlowRun") {
@@ -681,7 +681,7 @@ impl<'a> Server<'a> {
                     .ok_or_else(|| {
                         format!("{id} has no response in the app yet: it was not sent since the app opened, or its tab is closed")
                     })?;
-                shorten_result(&mut result, true);
+                shorten_result(&mut result, true, "");
                 Ok(self.mask_all(&pretty(&json!({ "id": id, "result": result }))))
             }
             "app_flow_run" => {
@@ -697,16 +697,40 @@ impl<'a> Server<'a> {
                     for step in steps {
                         let failed = step.get("state").and_then(|s| s.as_str()) == Some("failed");
                         if let Some(report) = step.get_mut("report") {
-                            shorten_result(report, failed);
+                            shorten_result(
+                                report,
+                                failed,
+                                "passed: only the failing step keeps its body; run_flow shows them all",
+                            );
                         }
                     }
                 }
                 Ok(self.mask_all(&pretty(&run)))
             }
             "app_open" => {
+                // The window ignores unknown ids: check them here, so the AI hears why.
                 let action = match (arg(args, "request"), arg(args, "flow")) {
-                    (Some(id), _) => json!({ "action": "open_request", "id": id }),
-                    (None, Some(id)) => json!({ "action": "open_flow", "id": id }),
+                    (Some(id), _) => {
+                        collection::load_request(&self.root, id).map_err(|_| {
+                            format!("no request {id} in the collection (see list_requests)")
+                        })?;
+                        json!({ "action": "open_request", "id": id })
+                    }
+                    (None, Some(id)) => {
+                        let flows =
+                            crate::flow::list_flows(&self.root).map_err(|e| e.to_string())?;
+                        if !flows.iter().any(|f| f.id == id) {
+                            return Err(format!(
+                                "no flow {id}; the flows are: {}",
+                                flows
+                                    .iter()
+                                    .map(|f| f.id.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            ));
+                        }
+                        json!({ "action": "open_flow", "id": id })
+                    }
                     _ => return Err("pass request or flow".into()),
                 };
                 self.runtime
@@ -810,8 +834,8 @@ fn pretty(value: &Value) -> String {
     serde_json::to_string_pretty(value).unwrap_or_default()
 }
 
-/// A response for the AI: the body cut to size (`full`) or left out.
-fn shorten_result(result: &mut Value, full: bool) {
+/// A response for the AI: the body cut to size (`full`) or left out, saying where to see it.
+fn shorten_result(result: &mut Value, full: bool, hint: &str) {
     let Some(response) = result.get_mut("response").and_then(|r| r.as_object_mut()) else {
         return;
     };
@@ -827,7 +851,7 @@ fn shorten_result(result: &mut Value, full: bool) {
         response.remove("headers");
         response.insert(
             "body".into(),
-            Value::String(format!("({} bytes, see app_response)", body.len())),
+            Value::String(format!("({} bytes, {hint})", body.len())),
         );
     }
 }
@@ -1266,8 +1290,30 @@ mod tests {
         );
 
         let (text, failed) = call(&server, "app_open", json!({ "flow": "login" }));
+        assert!(failed && text.contains("no flow login"), "{text}");
+        collection::save_request(
+            root,
+            &RequestEntry {
+                datasets: Vec::new(),
+                id: "01-me.pulpo.yaml".into(),
+                name: "Me".into(),
+                protocol: crate::Protocol::Http,
+                request: HttpRequest::new(HttpMethod::Get, "https://example.com/me"),
+                scripts: Scripts::default(),
+            },
+        )
+        .unwrap();
+        let (text, failed) = call(
+            &server,
+            "app_open",
+            json!({ "request": "01-me.pulpo.yaml" }),
+        );
         assert!(!failed, "{text}");
-        assert_eq!(opened.lock().unwrap()[0]["action"], "open_flow");
+        assert_eq!(opened.lock().unwrap()[0]["action"], "open_request");
+        assert!(
+            opened.lock().unwrap().len() == 1,
+            "unknown ids never reach the app"
+        );
         drop(live);
     }
 
