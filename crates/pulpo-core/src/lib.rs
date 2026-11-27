@@ -33,6 +33,7 @@ pub mod import;
 #[cfg(feature = "keychain")]
 pub mod keychain;
 pub mod link;
+pub mod live;
 pub mod load;
 pub mod local;
 pub mod mcp;

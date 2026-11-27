@@ -611,6 +611,12 @@ export interface FlowStepEvent {
   note?: string;
 }
 
+/** What the user's AI asks the window to show. */
+export interface LiveAction {
+  action: "open_request" | "open_flow";
+  id: string;
+}
+
 export interface FlowReport {
   flow: string;
   passed: boolean;
@@ -847,6 +853,13 @@ export interface WorkspaceBackend {
   mockStop?(): Promise<void>;
   mockStatus?(): Promise<{ url: string; folder: string } | null>;
   onMockHit?(handler: (hit: MockHit) => void): Promise<() => void>;
+  /** Desktop only: the live bridge that lets the user's AI see this window (via `mcp`). */
+  liveStart?(root: string): Promise<void>;
+  liveStop?(): Promise<void>;
+  liveUpdate?(root: string, state: unknown): Promise<void>;
+  onLiveAction?(handler: (action: LiveAction) => void): Promise<() => void>;
+  /** Desktop only: how an MCP client starts this app as the server of a workspace. */
+  mcpCommand?(root: string): Promise<{ command: string; args: string[] }>;
   /** Connects to an MQTT broker and subscribes; every message goes to `onMessage`. */
   mqttConnect?(root: string, entry: RequestEntry, environmentId: string, onMessage: (m: MqttMessage) => void): Promise<MqttSession>;
   /** The SOAP operations of a WSDL (workspace file or URL), with sample envelopes. */
@@ -1012,6 +1025,14 @@ const tauriBackend: WorkspaceBackend = {
   mockStart: (root, folder, port) => invoke<{ url: string; folder: string }>("mock_start", { root, folder, port }),
   mockStop: () => invoke<void>("mock_stop"),
   mockStatus: () => invoke<{ url: string; folder: string } | null>("mock_status"),
+  liveStart: (root) => invoke<void>("live_start", { root }),
+  liveStop: () => invoke<void>("live_stop"),
+  liveUpdate: (root, state) => invoke<void>("live_update", { root, state }),
+  async onLiveAction(handler) {
+    const { listen } = await import("@tauri-apps/api/event");
+    return listen<LiveAction>("live-action", (event) => handler(event.payload));
+  },
+  mcpCommand: (root) => invoke<{ command: string; args: string[] }>("mcp_command", { root }),
   async onMockHit(handler) {
     const { listen } = await import("@tauri-apps/api/event");
     return listen<MockHit>("mock-hit", (event) => handler(event.payload));

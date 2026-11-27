@@ -208,6 +208,111 @@ async fn grpc_schema(
     pulpo_core::grpc::schema(&root, &request).await
 }
 
+/// `Pulpo mcp [-w DIR]`: serves the collection to the user's AI over stdio; the exit code.
+pub fn serve_mcp(args: &[String]) -> i32 {
+    let dir = match args {
+        [] => None,
+        [flag, dir] if flag == "-w" || flag == "--workspace" => Some(PathBuf::from(dir)),
+        _ => {
+            eprintln!("usage: Pulpo mcp [-w DIR]");
+            return 2;
+        }
+    };
+    let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let root = dir
+        .or_else(|| pulpo_core::mcp::find_workspace(&here))
+        .unwrap_or(here);
+    let server = match pulpo_core::mcp::Server::new(root, &Keychain) {
+        Ok(server) => server,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let stdin = std::io::stdin();
+    match server.serve(stdin.lock(), std::io::stdout()) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
+}
+
+/// How an MCP client starts this app as the server of a workspace.
+#[derive(Serialize)]
+struct McpCommand {
+    command: String,
+    args: Vec<String>,
+}
+
+#[tauri::command]
+fn mcp_command(root: String) -> Result<McpCommand, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    Ok(McpCommand {
+        command: exe.to_string_lossy().into_owned(),
+        args: vec!["mcp".into(), "-w".into(), root],
+    })
+}
+
+/// The live bridge for the user's AI, if turned on: (workspace, bridge).
+#[derive(Default)]
+struct LiveBridge(std::sync::Mutex<Option<(String, pulpo_core::live::Live)>>);
+
+/// Turns on the live bridge for a workspace (moving it from another one); what the AI
+/// asks the window to do arrives as `live-action`.
+#[tauri::command]
+async fn live_start(
+    app: tauri::AppHandle,
+    lives: tauri::State<'_, LiveBridge>,
+    root: String,
+) -> Result<(), String> {
+    if let Some((_, mut old)) = lives.0.lock().map_err(|e| e.to_string())?.take() {
+        old.stop();
+    }
+    let live = pulpo_core::live::start(Path::new(&root), move |action| {
+        let kind = action.get("action").and_then(|a| a.as_str()).unwrap_or("");
+        let id = action.get("id").and_then(|a| a.as_str()).unwrap_or("");
+        if !matches!(kind, "open_request" | "open_flow") || id.is_empty() {
+            return Err(format!("unknown action {kind}"));
+        }
+        app.emit("live-action", &action)
+            .map_err(|e| e.to_string())?;
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.unminimize();
+            let _ = window.set_focus();
+        }
+        Ok(())
+    })
+    .await?;
+    *lives.0.lock().map_err(|e| e.to_string())? = Some((root, live));
+    Ok(())
+}
+
+/// Turns the live bridge off.
+#[tauri::command]
+fn live_stop(lives: tauri::State<'_, LiveBridge>) -> Result<(), String> {
+    if let Some((_, mut live)) = lives.0.lock().map_err(|e| e.to_string())?.take() {
+        live.stop();
+    }
+    Ok(())
+}
+
+/// What the window shows now, for the bridge (ignored while it is off).
+#[tauri::command]
+fn live_update(
+    lives: tauri::State<'_, LiveBridge>,
+    root: String,
+    state: serde_json::Value,
+) -> Result<(), String> {
+    if let Some((open, live)) = lives.0.lock().map_err(|e| e.to_string())?.as_ref() {
+        if *open == root {
+            live.set("app", state);
+        }
+    }
+    Ok(())
+}
+
 /// The running mock server, if any: (address, folder, server).
 #[derive(Default)]
 struct Mocks(std::sync::Mutex<Option<(String, String, pulpo_core::mock::Mock)>>);
@@ -1053,7 +1158,9 @@ async fn run_flow(
     environment_id: Option<String>,
     datasets: Option<std::collections::HashMap<String, String>>,
 ) -> Result<flow::FlowReport, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    let (flow_root, flow_id) = (root.clone(), id.clone());
+    let bridge = app.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -1073,7 +1180,22 @@ async fn run_flow(
         ))
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+    // The live bridge keeps the last run for the user's AI.
+    if let Ok(guard) = bridge.state::<LiveBridge>().0.lock() {
+        if let Some((open, live)) = guard.as_ref() {
+            if *open == flow_root {
+                live.set(
+                    "lastFlowRun",
+                    match &result {
+                        Ok(report) => serde_json::json!({ "flowId": flow_id, "report": report }),
+                        Err(e) => serde_json::json!({ "flowId": flow_id, "error": e }),
+                    },
+                );
+            }
+        }
+    }
+    result
 }
 
 /// The pulpo:// link to a request.
@@ -1273,6 +1395,7 @@ pub fn run() {
         .manage(Streams::default())
         .manage(Brokers::default())
         .manage(Mocks::default())
+        .manage(LiveBridge::default())
         .manage(StartupLinks(std::sync::Mutex::new(links_in(
             std::env::args().skip(1),
         ))))
@@ -1382,6 +1505,10 @@ pub fn run() {
             mock_start,
             mock_stop,
             mock_status,
+            live_start,
+            live_stop,
+            live_update,
+            mcp_command,
             mqtt_publish,
             mqtt_close,
             flow_usage,

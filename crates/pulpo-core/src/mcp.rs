@@ -24,7 +24,9 @@ const INSTRUCTIONS: &str = "Pulpo keeps the API calls of this repository as file
 Use list_requests to find a request, get_request to read it, run_request or run_folder to call the API \
 and see the response and test results. create_request and update_request change the collection files; \
 the person reviews them in git. Values are written as {{variable}} and come from environments; secret \
-values are never shown. Do not set confirmProduction unless the person asked you to call production.";
+values are never shown. Do not set confirmProduction unless the person asked you to call production. \
+When the Pulpo app is open, app_state, app_response and app_flow_run show what the person sees there \
+(unsaved edits, the last response, the last flow run) and app_open shows them a request or flow.";
 
 /// Where the server works: a workspace and the store holding its secrets.
 pub struct Server<'a> {
@@ -222,6 +224,31 @@ fn tools() -> Value {
             "inputSchema": { "type": "object", "properties": {
                 "from": { "type": "string", "description": "Commit, branch or tag. Default HEAD." },
                 "to": { "type": "string", "description": "Another revision. Omit for the files on disk." }
+            } }
+        },
+        {
+            "name": "app_state",
+            "description": "What the person has open in the Pulpo app right now: environment, open tabs, the request on screen with its unsaved edits and resolved URL, the open flow, a summary of the last responses and of the last flow run. Use it when the person says \"this request\", \"what I just sent\" or \"what I see\". Needs the app open on this workspace with \"Let my AI see the app\" on.",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "app_response",
+            "description": "The last response the person got in the Pulpo app for the request on screen (or another open tab): status, time, headers, body, test results, script logs and errors.",
+            "inputSchema": { "type": "object", "properties": {
+                "id": { "type": "string", "description": "Request id of an open tab; omit for the one on screen." }
+            } }
+        },
+        {
+            "name": "app_flow_run",
+            "description": "The last flow the person ran in the Pulpo app, step by step: state, status, saved values, test results and the full response of the failing step.",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "app_open",
+            "description": "Show a request or a flow in the Pulpo app window, to point the person at it.",
+            "inputSchema": { "type": "object", "properties": {
+                "request": { "type": "string", "description": "Request id" },
+                "flow": { "type": "string", "description": "Flow id" }
             } }
         }
     ])
@@ -618,6 +645,74 @@ impl<'a> Server<'a> {
                 )?;
                 Ok(diff::to_markdown(&diff))
             }
+            "app_state" => {
+                let state = self.live_state()?;
+                let mut app = state.get("app").cloned().ok_or(NO_APP_STATE)?;
+                if let Some(results) = app.get_mut("results").and_then(|r| r.as_object_mut()) {
+                    for result in results.values_mut() {
+                        shorten_result(result, false);
+                    }
+                }
+                if let Some(run) = state.get("lastFlowRun") {
+                    app["lastFlowRun"] = json!({
+                        "flowId": run.get("flowId"),
+                        "passed": run.pointer("/report/passed"),
+                        "error": run.get("error"),
+                        "detail": "see app_flow_run",
+                    });
+                }
+                Ok(self.mask_all(&pretty(&app)))
+            }
+            "app_response" => {
+                let state = self.live_state()?;
+                let app = state.get("app").ok_or(NO_APP_STATE)?;
+                let id = arg(args, "id")
+                    .map(str::to_string)
+                    .or_else(|| {
+                        app.pointer("/active/id")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_string)
+                    })
+                    .ok_or("there is no request on screen in the app")?;
+                let mut result = app
+                    .get("results")
+                    .and_then(|r| r.get(&id))
+                    .cloned()
+                    .ok_or_else(|| {
+                        format!("{id} has no response in the app yet: it was not sent since the app opened, or its tab is closed")
+                    })?;
+                shorten_result(&mut result, true);
+                Ok(self.mask_all(&pretty(&json!({ "id": id, "result": result }))))
+            }
+            "app_flow_run" => {
+                let state = self.live_state()?;
+                let mut run = state
+                    .get("lastFlowRun")
+                    .cloned()
+                    .ok_or("no flow has run in the app since the bridge was turned on")?;
+                if let Some(steps) = run
+                    .pointer_mut("/report/steps")
+                    .and_then(|s| s.as_array_mut())
+                {
+                    for step in steps {
+                        let failed = step.get("state").and_then(|s| s.as_str()) == Some("failed");
+                        if let Some(report) = step.get_mut("report") {
+                            shorten_result(report, failed);
+                        }
+                    }
+                }
+                Ok(self.mask_all(&pretty(&run)))
+            }
+            "app_open" => {
+                let action = match (arg(args, "request"), arg(args, "flow")) {
+                    (Some(id), _) => json!({ "action": "open_request", "id": id }),
+                    (None, Some(id)) => json!({ "action": "open_flow", "id": id }),
+                    _ => return Err("pass request or flow".into()),
+                };
+                self.runtime
+                    .block_on(crate::live::send_action(&self.root, action))?;
+                Ok("Shown in the Pulpo app.".into())
+            }
             other => Err(format!("unknown tool {other}")),
         }
     }
@@ -654,15 +749,17 @@ impl<'a> Server<'a> {
         Ok(Some((env.id.clone(), env.name.clone())))
     }
 
-    /// Hides the secret values of the environment in text going to the AI.
-    fn mask(&self, env: &Option<(String, String)>, text: &str) -> String {
-        let Some((id, _)) = env else {
-            return text.to_string();
-        };
+    /// What the app open on this workspace shares through the live bridge.
+    fn live_state(&self) -> Result<Value, String> {
+        self.runtime.block_on(crate::live::fetch_state(&self.root))
+    }
+
+    /// The secret values of one environment.
+    fn secrets_of(&self, id: &str) -> Vec<String> {
         let Ok(loaded) = environment::load_environment(&self.root, id, self.store, true) else {
-            return text.to_string();
+            return Vec::new();
         };
-        let mut secrets: Vec<String> = loaded
+        loaded
             .variables
             .iter()
             .filter(|v| v.secret)
@@ -672,20 +769,70 @@ impl<'a> Server<'a> {
                     .or(v.has_value.then(|| v.value.clone()))
             })
             .filter(|v| v.len() >= 3)
-            .collect();
-        // Longest first, so a secret inside another is not half hidden.
-        secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
-        let mut out = text.to_string();
-        for secret in secrets {
-            out = out.replace(&secret, "••••");
-            let encoded = crate::import::base64(secret.as_bytes());
-            if encoded.len() >= 4 {
-                out = out.replace(&encoded, "••••");
-            }
-        }
-        out
+            .collect()
     }
 
+    /// Hides the secret values of every environment: what the app shows may come from any.
+    fn mask_all(&self, text: &str) -> String {
+        let envs = environment::list_environments(&self.root, self.store).unwrap_or_default();
+        let secrets = envs.iter().flat_map(|e| self.secrets_of(&e.id)).collect();
+        mask_with(secrets, text)
+    }
+
+    /// Hides the secret values of the environment in text going to the AI.
+    fn mask(&self, env: &Option<(String, String)>, text: &str) -> String {
+        let Some((id, _)) = env else {
+            return text.to_string();
+        };
+        mask_with(self.secrets_of(id), text)
+    }
+}
+
+/// Replaces each secret (and its Base64 form) by `••••`.
+fn mask_with(mut secrets: Vec<String>, text: &str) -> String {
+    // Longest first, so a secret inside another is not half hidden.
+    secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    let mut out = text.to_string();
+    for secret in secrets {
+        out = out.replace(&secret, "••••");
+        let encoded = crate::import::base64(secret.as_bytes());
+        if encoded.len() >= 4 {
+            out = out.replace(&encoded, "••••");
+        }
+    }
+    out
+}
+
+const NO_APP_STATE: &str =
+    "the Pulpo app has not shared its screen yet: ask the person to open a request in it";
+
+fn pretty(value: &Value) -> String {
+    serde_json::to_string_pretty(value).unwrap_or_default()
+}
+
+/// A response for the AI: the body cut to size (`full`) or left out.
+fn shorten_result(result: &mut Value, full: bool) {
+    let Some(response) = result.get_mut("response").and_then(|r| r.as_object_mut()) else {
+        return;
+    };
+    response.remove("bodyBase64");
+    let body = response
+        .get("body")
+        .and_then(|b| b.as_str())
+        .unwrap_or("")
+        .to_string();
+    if full {
+        response.insert("body".into(), Value::String(cut(&body)));
+    } else {
+        response.remove("headers");
+        response.insert(
+            "body".into(),
+            Value::String(format!("({} bytes, see app_response)", body.len())),
+        );
+    }
+}
+
+impl<'a> Server<'a> {
     fn list_requests(&self, folder: Option<&str>, query: Option<&str>) -> Result<String, String> {
         let workspace = collection::load_workspace(&self.root).map_err(|e| e.to_string())?;
         let words: Vec<String> = query
@@ -984,6 +1131,7 @@ mod tests {
     use crate::collection::init_workspace;
     use crate::environment::{Environment, MemoryStore, Variable};
     use std::io::Cursor;
+    use std::sync::Arc;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
@@ -1033,6 +1181,94 @@ mod tests {
             });
         });
         format!("http://{address}")
+    }
+
+    #[test]
+    fn sees_the_open_app_through_the_live_bridge() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        init_workspace(root, "Shop").unwrap();
+        let store = MemoryStore::default();
+        let created = environment::create_environment(root, "Stg", &store).unwrap();
+        environment::save_environment(
+            root,
+            &Environment {
+                id: created.id,
+                name: "Stg".into(),
+                variables: vec![Variable {
+                    name: "apiKey".into(),
+                    value: "k3y-of-stg".into(),
+                    secret: true,
+                    has_value: true,
+                }],
+            },
+            &store,
+        )
+        .unwrap();
+        let server = Server::new(root.to_path_buf(), &store).unwrap();
+        let (text, failed) = call(&server, "app_state", json!({}));
+        assert!(failed && text.contains("not open"), "{text}");
+
+        let bridge = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let opened = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+        let seen = opened.clone();
+        let live = bridge
+            .block_on(crate::live::start(root, move |a| {
+                seen.lock().unwrap().push(a);
+                Ok(())
+            }))
+            .unwrap();
+        let body = format!(
+            "{{\"key\":\"k3y-of-stg\",\"pad\":\"{}\"}}",
+            "x".repeat(30_000)
+        );
+        live.set(
+            "app",
+            json!({
+                "environment": "Stg",
+                "active": { "id": "01-me.pulpo.yaml", "name": "Me", "unsaved": true },
+                "results": { "01-me.pulpo.yaml": {
+                    "response": { "status": 200, "headers": [{ "name": "X-Key", "value": "k3y-of-stg" }], "body": body },
+                    "tests": [{ "name": "ok", "passed": true }]
+                } }
+            }),
+        );
+        live.set(
+            "lastFlowRun",
+            json!({ "flowId": "login", "report": { "flow": "Login", "passed": false, "steps": [
+                { "path": "0", "state": "passed", "report": { "response": { "status": 200, "body": "fine" } } },
+                { "path": "1", "state": "failed", "report": { "response": { "status": 401, "body": "{\"error\":\"bad key k3y-of-stg\"}" } } }
+            ] } }),
+        );
+
+        let (text, failed) = call(&server, "app_state", json!({}));
+        assert!(!failed, "{text}");
+        assert!(text.contains("\"unsaved\": true") && text.contains("see app_response"));
+        assert!(
+            !text.contains("k3y-of-stg") && !text.contains("xxxx"),
+            "{text}"
+        );
+        assert!(text.contains("\"passed\": false"));
+
+        let (text, failed) = call(&server, "app_response", json!({}));
+        assert!(!failed, "{text}");
+        assert!(text.contains("••••") && !text.contains("k3y-of-stg"));
+        assert!(text.contains("cut"), "the long body is cut");
+
+        let (text, _) = call(&server, "app_flow_run", json!({}));
+        assert!(
+            text.contains("bad key ••••") && !text.contains("fine"),
+            "{text}"
+        );
+
+        let (text, failed) = call(&server, "app_open", json!({ "flow": "login" }));
+        assert!(!failed, "{text}");
+        assert_eq!(opened.lock().unwrap()[0]["action"], "open_flow");
+        drop(live);
     }
 
     #[test]
@@ -1088,7 +1324,7 @@ mod tests {
             .collect();
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0]["result"]["serverInfo"]["name"], "pulpo");
-        assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 16);
+        assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 20);
 
         // Create, list, read and run a request.
         let (text, error) = call(

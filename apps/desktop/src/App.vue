@@ -19,6 +19,7 @@ import GitPanel from "./components/GitPanel.vue";
 import FlowView from "./components/FlowView.vue";
 import ContractsPanel from "./components/ContractsPanel.vue";
 import MockPanel from "./components/MockPanel.vue";
+import AiPanel from "./components/AiPanel.vue";
 import OpenApiEditor from "./components/OpenApiEditor.vue";
 import CommandPalette, { type PaletteItem } from "./components/CommandPalette.vue";
 import { AUTHOR, AUTHOR_URL, ISSUES_URL, REPO_URL } from "./about";
@@ -172,6 +173,7 @@ const paletteItems = computed<PaletteItem[]>(() => {
     action("git", "Git: changes and commit", () => (showGit.value = true));
     action("contracts", "API contracts", () => (showContracts.value = true), "OpenAPI, .proto, WSDL, GraphQL");
     action("mock", "Mock server", () => (showMock.value = true));
+    action("ai", "Your AI", () => (showAi.value = true));
     action("open", "Open another folder", () => void openFolder());
   }
   const toggleTheme = () => (theme.value = theme.value === "dark" ? "light" : "dark");
@@ -694,6 +696,119 @@ const tabs = computed(() =>
     .filter((n): n is RequestNode => !!n),
 );
 
+// ---- the user's AI: the live bridge lets it see this window (through `mcp`)
+const AI_LIVE = "pulpo.aiLive";
+const showAi = ref(false);
+const aiLive = ref((() => {
+  try {
+    return localStorage.getItem(AI_LIVE) === "1";
+  } catch {
+    return false;
+  }
+})());
+/** Bodies shared with the AI are cut here; `pulpo mcp` cuts them again for the AI. */
+const LIVE_BODY = 200_000;
+
+watch(
+  [aiLive, () => workspace.value?.root],
+  async ([on, root]) => {
+    try {
+      localStorage.setItem(AI_LIVE, on ? "1" : "0");
+    } catch {
+      /* the choice then lasts this session only */
+    }
+    try {
+      if (on && root) {
+        await backend.liveStart?.(root);
+        lastLive = "";
+        pushLive();
+      } else {
+        await backend.liveStop?.();
+      }
+    } catch (e) {
+      problem.value = { kind: "io", message: String(e) };
+      aiLive.value = false;
+    }
+  },
+);
+
+/** What the window shows, for the AI; null while the bridge is off. */
+const liveState = computed(() => {
+  const ws = workspace.value;
+  if (!aiLive.value || !ws) return null;
+  const env = environments.value.find((e) => e.id === activeEnvId.value);
+  const node = selected.value;
+  const results: Record<string, unknown> = {};
+  for (const id of openTabs.value) {
+    const entry = history[id]?.[historyPick[id] ?? 0];
+    if (!entry) continue;
+    const r = entry.result;
+    const response = r.response
+      ? { ...r.response, bodyBase64: undefined, body: r.response.body.slice(0, LIVE_BODY) }
+      : null;
+    results[id] = { at: entry.at.toISOString(), response, error: r.error, tests: r.tests, logs: r.logs, scriptErrors: r.scriptErrors };
+  }
+  const view =
+    flowView.value !== null ? "flow" : runnerFolder.value !== null ? "runner" : editingFolder.value !== null ? "folder" : node ? "request" : "none";
+  return {
+    workspace: ws.name,
+    environment: env?.name ?? null,
+    view,
+    openFlow: flowView.value !== null ? { id: flowView.value, name: flows.value.find((f) => f.id === flowView.value)?.name ?? "" } : null,
+    openFolder: editingFolder.value ?? runnerFolder.value,
+    tabs: tabs.value.map((n) => ({ id: n.id, name: n.name, method: n.request.method, url: n.request.url, unsaved: dirty.value.has(n.id) })),
+    active:
+      node && view === "request"
+        ? {
+            id: node.id,
+            name: node.name,
+            folder: folderLabels.value.get(node.id) ?? "",
+            unsaved: dirty.value.has(node.id),
+            sending: sending.has(node.id),
+            resolvedUrl: preview.value?.url ?? "",
+            missingVariables: preview.value?.missing ?? [],
+            request: toEntry(node),
+          }
+        : null,
+    results,
+  };
+});
+
+let lastLive = "";
+let liveTimer: ReturnType<typeof setTimeout> | null = null;
+function pushLive() {
+  const ws = workspace.value;
+  const state = liveState.value;
+  if (!ws || !state || !backend.liveUpdate) return;
+  const text = JSON.stringify(state);
+  if (text === lastLive) return;
+  lastLive = text;
+  backend.liveUpdate(ws.root, state).catch(() => {
+    lastLive = "";
+  });
+}
+watch(liveState, () => {
+  if (liveTimer) clearTimeout(liveTimer);
+  liveTimer = setTimeout(pushLive, 400);
+});
+
+let unlistenLive: (() => void) | null = null;
+onMounted(async () => {
+  unlistenLive =
+    (await backend.onLiveAction?.((action) => {
+      if (action.action === "open_request") {
+        const node = requests.value.find((n) => n.id === action.id);
+        if (node) {
+          select(toEntry(node));
+          pinTab(node.id);
+        }
+      } else if (action.action === "open_flow" && flows.value.some((f) => f.id === action.id)) {
+        openFlow(action.id);
+      }
+    })) ?? null;
+});
+onBeforeUnmount(() => unlistenLive?.());
+
 /** The temporary tab, as in Postman and VS Code: one click opens a request in it and the
  * next click replaces it. It stays open (pinned) once edited, sent or double-clicked. */
 const previewTab = ref<string | null>(null);
@@ -1065,6 +1180,8 @@ onBeforeUnmount(() => {
       :drift-count="driftCount"
       @contracts="showContracts = true"
       @mock="showMock = true"
+      :ai-live="aiLive"
+      @ai="showAi = true"
       :flows="flows"
       :open-flow-id="flowView"
       @open-flow="openFlow"
@@ -1408,6 +1525,7 @@ onBeforeUnmount(() => {
     </div>
 
     <MockPanel v-if="showMock && workspace" :workspace="workspace" @close="showMock = false" />
+    <AiPanel v-if="showAi && workspace" v-model:live="aiLive" :workspace="workspace" @close="showAi = false" />
 
     <ContractsPanel
       v-if="showContracts && workspace"

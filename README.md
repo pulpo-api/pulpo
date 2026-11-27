@@ -539,7 +539,9 @@ steps:
 claude mcp add pulpo -- pulpo mcp          # Claude Code, from the repository folder
 ```
 
-Cursor, VS Code (Copilot) and other MCP clients take the same command (`pulpo mcp`, optionally `-w <folder>`). Then you can ask things like *"run the orders folder against Local and tell me what fails"* or *"add a request for the endpoint I just wrote, with a test for 201"*.
+Cursor, VS Code (Copilot), Windsurf, Gemini CLI, Codex and any other MCP client take the same command (`pulpo mcp`, optionally `-w <folder>`): Pulpo works with whichever AI you use. Without the command line, the desktop app is the server itself (`Pulpo mcp -w <folder>`); the ✦ button in the sidebar shows the exact line or settings for each client, ready to copy. Then you can ask things like *"run the orders folder against Local and tell me what fails"* or *"add a request for the endpoint I just wrote, with a test for 201"*.
+
+**Let your AI see the app.** Turn it on in ✦ and your AI also sees what is on screen in the open app: the request you are editing (unsaved changes included), the environment, the last responses and the last flow run; and it can bring a request or a flow up in the window. Ask *"why does this request fail?"* or *"check the flow I just ran"* without copying anything. It is off by default, listens on `127.0.0.1` only with a token kept in `.pulpo/live.json` (ignored by git, removed when turned off), refuses calls from web pages, and secret values of every environment are hidden as usual.
 
 | Tool | What it does |
 |---|---|
@@ -550,6 +552,8 @@ Cursor, VS Code (Copilot) and other MCP clients take the same command (`pulpo mc
 | `list_environments` | Environments and variables |
 | `import_collection`, `export_collection` | curl, Postman, Insomnia, OpenAPI, HAR, `.http`… in and out |
 | `collection_diff` | What changed between git revisions, request by request |
+| `app_state`, `app_response`, `app_flow_run` | What the open app shows: the request on screen with its edits, the last responses, the last flow run |
+| `app_open` | Bring a request or a flow up in the app window |
 
 Secret values never reach the AI: they are replaced by `••••` in everything a tool returns, and requests keep `{{variables}}`. Environments named like production (`prod`, `prd`, `production`, `live`) are refused unless the AI passes `confirmProduction`, which it should only do after you say yes.
 

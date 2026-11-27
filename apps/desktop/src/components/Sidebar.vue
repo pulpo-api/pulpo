@@ -10,6 +10,8 @@ const props = defineProps<{
   folderId: string;
   dirty: Set<string>;
   persistent: boolean;
+  /** The live bridge for the user's AI is on. */
+  aiLive?: boolean;
   /** Flows of the workspace, and the one open in the main area. */
   flows: Flow[];
   openFlowId: string | null;
@@ -47,6 +49,7 @@ const emit = defineEmits<{
   git: [];
   contracts: [];
   mock: [];
+  ai: [];
   openFlow: [id: string];
   newFlow: [name: string];
   addToFlow: [requestId: string];
@@ -240,6 +243,7 @@ function confirm() {
           ⟲<span v-if="driftCount" class="badge">{{ driftCount }}</span>
         </button>
         <button v-if="persistent" class="icon" :title="$t('Mock server: your examples as a fake API')" @click="emit('mock')">◎</button>
+        <button class="icon" :class="{ 'ai-on': aiLive }" :title="$t('Your AI: connect it and let it see the app')" @click="emit('ai')">✦</button>
         <button v-if="persistent" class="icon" :title="$t('Open another folder')" @click="emit('open')">⇄</button>
       </div>
       <div class="actions">
@@ -580,5 +584,8 @@ footer {
   line-height: 14px;
   text-align: center;
   padding: 0 3px;
+}
+.ai-on {
+  color: var(--accent);
 }
 </style>
