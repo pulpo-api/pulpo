@@ -662,6 +662,51 @@ fn merge_json(base: &mut serde_json::Value, over: &serde_json::Value) {
     }
 }
 
+/// Stand-in for an unquoted `{{variable}}` while a JSON body is parsed and merged.
+const VAR_MARK: &str = "@@pulpo-var-";
+
+/// A JSON body that may hold unquoted `{{variables}}` (`"userId": {{userId}}`): they become
+/// marker strings, so the body parses; [`restore_vars`] puts them back.
+fn parse_json_body(body: &str) -> Option<(serde_json::Value, Vec<String>)> {
+    if let Ok(value) = serde_json::from_str(body) {
+        return Some((value, Vec::new()));
+    }
+    let (mut out, mut vars) = (String::with_capacity(body.len()), Vec::new());
+    let (mut in_string, mut escaped) = (false, false);
+    let mut rest = body;
+    while let Some(c) = rest.chars().next() {
+        if !in_string && rest.starts_with("{{") {
+            if let Some(end) = rest.find("}}") {
+                out.push_str(&format!("\"{VAR_MARK}{}@@\"", vars.len()));
+                vars.push(rest[..end + 2].to_string());
+                rest = &rest[end + 2..];
+                continue;
+            }
+        }
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_string = false;
+            }
+        } else if c == '"' {
+            in_string = true;
+        }
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    serde_json::from_str(&out).ok().map(|value| (value, vars))
+}
+
+fn restore_vars(mut text: String, vars: &[String]) -> String {
+    for (i, var) in vars.iter().enumerate() {
+        text = text.replace(&format!("\"{VAR_MARK}{i}@@\""), var);
+    }
+    text
+}
+
 /// Applies a data set to a request: its fields go into the JSON body (what the set does not
 /// have stays as the request has it) and come back as variables of the step.
 pub fn apply_dataset(
@@ -689,11 +734,11 @@ pub fn apply_dataset(
         return Err(format!("data set {name}: its data is not a JSON object"));
     };
     if let Some(body) = &entry.request.body {
-        if let Ok(mut json @ serde_json::Value::Object(_)) =
-            serde_json::from_str::<serde_json::Value>(body)
-        {
+        if let Some((mut json @ serde_json::Value::Object(_), body_vars)) = parse_json_body(body) {
             merge_json(&mut json, &data);
-            entry.request.body = serde_json::to_string_pretty(&json).ok();
+            entry.request.body = serde_json::to_string_pretty(&json)
+                .ok()
+                .map(|text| restore_vars(text, &body_vars));
         }
     }
     Ok(fields
@@ -1101,6 +1146,72 @@ pub async fn run_flow_with(
         );
     }
     Ok(runner.report)
+}
+
+/// One run of [`run_flow_each`]: the data set the chosen step used and how the flow went.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EachRun {
+    pub dataset: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report: Option<FlowReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub duration_ms: u64,
+}
+
+impl EachRun {
+    pub fn passed(&self) -> bool {
+        self.report.as_ref().is_some_and(|r| r.passed)
+    }
+}
+
+/// Runs the flow once per data set of the request at `step` (a step path, like `"1"`), all
+/// at once, as that many users would. Each run keeps its own values (flows run in memory).
+pub async fn run_flow_each(
+    root: &Path,
+    id: &str,
+    environment_id: Option<&str>,
+    store: &dyn SecretStore,
+    choices: &HashMap<String, String>,
+    step: &str,
+) -> Result<Vec<EachRun>, String> {
+    let nodes = plan(root, id).map_err(|e| e.to_string())?;
+    let node = nodes
+        .iter()
+        .find(|n| n.path == step)
+        .ok_or_else(|| format!("the flow has no step {step}"))?;
+    if node.datasets.is_empty() {
+        return Err(format!(
+            "step {step} ({}) has no data sets: add them in the request's Data tab",
+            node.name
+        ));
+    }
+    let runs = node.datasets.iter().map(|(name, _)| {
+        let mut picked = choices.clone();
+        picked.insert(step.to_string(), name.clone());
+        let dataset = name.clone();
+        async move {
+            let started = std::time::Instant::now();
+            let result = run_flow_with(root, id, environment_id, store, &picked, &mut |_| {}).await;
+            let duration_ms = started.elapsed().as_millis() as u64;
+            match result {
+                Ok(report) => EachRun {
+                    dataset,
+                    report: Some(report),
+                    error: None,
+                    duration_ms,
+                },
+                Err(e) => EachRun {
+                    dataset,
+                    report: None,
+                    error: Some(e),
+                    duration_ms,
+                },
+            }
+        }
+    });
+    Ok(futures_util::future::join_all(runs).await)
 }
 
 #[cfg(test)]
@@ -1760,5 +1871,46 @@ steps:
             report.steps[0].note.as_deref(),
             Some("no data set nobody in Login")
         );
+
+        // Every user at once: one run per set of step 1, each with its own token.
+        let runs = run_flow_each(root, &flow.id, Some(&env.id), &store, &HashMap::new(), "1")
+            .await
+            .unwrap();
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].dataset, "francisco");
+        assert!(runs.iter().all(EachRun::passed), "{runs:?}");
+        assert_eq!(
+            body(runs[1].report.as_ref().unwrap(), 1)["token"],
+            "tk-22222222-2"
+        );
+        let nothing = HashMap::new();
+        let none = run_flow_each(root, &flow.id, Some(&env.id), &store, &nothing, "2");
+        assert!(none.await.unwrap_err().contains("has no data sets"));
+
+        // A lone send with a data set (the app's picker next to Send).
+        let login = load_request(root, "01-login.pulpo.yaml").unwrap();
+        let options = |set: &str| RunOptions {
+            dataset: Some(set.into()),
+            ..Default::default()
+        };
+        let sent =
+            run::run_entry_with(root, &login, Some(&env.id), &store, &options("francisco")).await;
+        let echoed: serde_json::Value =
+            serde_json::from_str(&sent.response.as_ref().unwrap().body).unwrap();
+        assert_eq!(echoed["body"]["rut"], "11111111-1");
+        assert_eq!(sent.name, "Login · francisco");
+        let wrong =
+            run::run_entry_with(root, &login, Some(&env.id), &store, &options("nobody")).await;
+        assert!(wrong.error.is_some() && wrong.response.is_none());
+
+        // A body with an unquoted variable (a numeric id) still takes the set.
+        let mut entry = login.clone();
+        entry.request.body =
+            Some("{\"userId\": {{userId}}, \"rut\": \"{{rut}}\", \"x\": \"a{{b\"}".into());
+        apply_dataset(&mut entry, "maria", &HashMap::new()).unwrap();
+        let body = entry.request.body.unwrap();
+        assert!(body.contains("\"userId\": {{userId}}"), "{body}");
+        assert!(body.contains("\"rut\": \"22222222-2\""), "{body}");
+        assert!(body.contains("\"x\": \"a{{b\""), "{body}");
     }
 }

@@ -171,6 +171,7 @@ fn tools() -> Value {
             "inputSchema": { "type": "object", "properties": {
                 "id": { "type": "string", "description": "Flow id (see list_flows)." },
                 "data": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Step path → data set of its request for this run, e.g. { \"1\": \"maria\" }; \"\" sends the request as it is. list_flows shows each step's data sets." },
+                "eachDataset": { "type": "string", "description": "A step path, e.g. \"1\": run the whole flow once per data set of that step, all at once (one test user per set), and get a line per set." },
                 "environment": env, "confirmProduction": confirm
             }, "required": ["id"] }
         },
@@ -501,6 +502,51 @@ impl<'a> Server<'a> {
                             .collect()
                     })
                     .unwrap_or_default();
+                if let Some(step) = arg(args, "eachDataset") {
+                    let runs = self.runtime.block_on(crate::flow::run_flow_each(
+                        &self.root,
+                        id,
+                        env.as_ref().map(|(id, _)| id.as_str()),
+                        self.store,
+                        &choices,
+                        step,
+                    ))?;
+                    let mut out = String::new();
+                    for run in &runs {
+                        let failing = run.report.as_ref().and_then(|r| {
+                            r.steps.iter().find(|s| s.state == "failed").map(|s| {
+                                let status = s
+                                    .report
+                                    .as_ref()
+                                    .and_then(|r| r.response.as_ref())
+                                    .map(|r| format!(" ({})", r.status))
+                                    .unwrap_or_default();
+                                format!(
+                                    " — fails at step {}{status}{}",
+                                    s.path,
+                                    s.note
+                                        .as_deref()
+                                        .map(|n| format!(": {n}"))
+                                        .unwrap_or_default()
+                                )
+                            })
+                        });
+                        out.push_str(&format!(
+                            "- {} {}: {} ms{}{}\n",
+                            if run.passed() { "passed" } else { "FAILED" },
+                            run.dataset,
+                            run.duration_ms,
+                            failing.unwrap_or_default(),
+                            run.error
+                                .as_deref()
+                                .map(|e| format!(" — {e}"))
+                                .unwrap_or_default()
+                        ));
+                    }
+                    let passed = runs.iter().filter(|r| r.passed()).count();
+                    out.push_str(&format!("{passed}/{} data sets passed. Run one set alone (data) to see its responses.", runs.len()));
+                    return Ok(self.mask(&env, &out));
+                }
                 let report = self.runtime.block_on(crate::flow::run_flow_with(
                     &self.root,
                     id,

@@ -63,6 +63,9 @@ pub struct RunOptions {
     /// Rewrite snapshots instead of comparing with them.
     #[serde(default)]
     pub update_snapshots: bool,
+    /// One of the request's data sets to send it with (none or `""`: as it is).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dataset: Option<String>,
 }
 
 /// The state that requests of one run share: environment, local values and cookies.
@@ -488,6 +491,26 @@ pub async fn run_entry_with(
 ) -> RunReport {
     match Session::open(root, environment_id, store, true) {
         Ok(mut session) => {
+            // A data set: its fields go into the body and become variables of this send.
+            let (mut entry, mut options) = (entry.clone(), options.clone());
+            if let Some(set) = options.dataset.clone().filter(|s| !s.is_empty()) {
+                let mut vars = session.variables();
+                vars.extend(options.data.clone());
+                match crate::flow::apply_dataset(&mut entry, &set, &vars) {
+                    Ok(fields) => options.data.extend(fields),
+                    Err(e) => {
+                        return RunReport {
+                            id: entry.id.clone(),
+                            name: entry.name.clone(),
+                            iteration: options.iteration,
+                            error: Some(SendError::Other(e)),
+                            ..Default::default()
+                        }
+                    }
+                }
+                entry.name = format!("{} · {set}", entry.name);
+            }
+            let (entry, options) = (&entry, &options);
             let mut report = run_in(root, entry, &mut session, options).await;
             report.logs.extend(session.save_tokens(root, store));
             report

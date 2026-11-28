@@ -46,6 +46,7 @@ import {
   type TreeNode,
   type Workspace,
   type Flow,
+  type RunOptions,
 } from "./workspace";
 
 interface Result {
@@ -1091,6 +1092,9 @@ function remember(id: string, result: Result) {
   historyPick[id] = 0;
 }
 
+/** Request id → data set picked next to Send (in memory, per request). */
+const sendWith = reactive<Record<string, string>>({});
+
 async function send() {
   const node = selected.value;
   if (!node || sending.has(node.id)) return;
@@ -1106,7 +1110,10 @@ async function send() {
   pinTab(node.id);
   sending.add(node.id);
   try {
-    const report = await backend.run(workspace.value!.root, toEntry(node), activeEnvId.value || undefined);
+    // A data set picked next to Send: for this send only (flows keep their own choice).
+    const dataset = sendWith[node.id] && (node.datasets ?? []).some((d) => d.name === sendWith[node.id]) ? sendWith[node.id] : "";
+    const options = dataset ? ({ dataset } as RunOptions) : undefined;
+    const report = await backend.run(workspace.value!.root, toEntry(node), activeEnvId.value || undefined, options);
     remember(node.id, { ...report, sending: false });
     // Scripts may have set values ({{token}} after a login, for instance).
     void loadLocalValues();
@@ -1308,6 +1315,16 @@ onBeforeUnmount(() => {
           </button>
         </div>
         <div class="actions">
+          <select
+            v-if="selected.datasets?.length"
+            class="env dataset-pick"
+            :value="sendWith[selected.id] ?? ''"
+            :title="$t('Data set to send this request with')"
+            @change="sendWith[selected.id] = ($event.target as HTMLSelectElement).value"
+          >
+            <option value="">{{ $t("— the request's values —") }}</option>
+            <option v-for="d in selected.datasets" :key="d.name" :value="d.name">◆ {{ d.description ? `${d.name} · ${d.description}` : d.name }}</option>
+          </select>
           <select v-model="activeEnvId" class="env" :title="$t('Environment used to resolve variables')">
             <option value="">{{ $t("No environment") }}</option>
             <option v-for="env in environments" :key="env.id" :value="env.id">{{ env.name }}</option>

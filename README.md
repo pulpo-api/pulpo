@@ -525,6 +525,9 @@ steps:
 - In the flow view each step with data sets has a **Data** selector; the choice is saved in the flow, so git and CI repeat the same test. The report names the step *Login · francisco*.
 - Tests and scripts work as always: a login whose test does `pm.environment.set("token", …)` hands the token to the next step.
 - `pulpo flow run book-a-visit --data 1=maria` changes a step's set for one run (`--data 1=` sends it as the request is); `pulpo mcp` takes the same choices.
+- **Every user at once:** *▶ Each data set* runs the whole flow once per set of a step (francisco, maria, pedro…) at the same time, each with its own values, and lists who passed and where each one failed; click a user to see their run on the diagram. In a terminal or CI: `pulpo flow run book-a-visit --each 1` (one line per set, fails if any set fails); `pulpo mcp` takes `eachDataset`.
+- **A lone request** with data sets gets a picker next to *Send*: send it as francisco or as maria without touching a flow.
+- Bodies with unquoted variables (`"userId": {{userId}}`) take the set's fields too.
 
 - **Let Pulpo chain them.** `pulpo chain <folder> --flow "Order an item"` (or right-click a folder → *Make a flow from this folder…*) finds which response feeds which request: `{{orderId}}` ← `id` of `POST /orders`, `{{token}}` ← `access_token` of the login. The evidence comes from saved examples, the folder's OpenAPI contract and, with `--run`, real responses. Variables already set by request or folder scripts are left to them; the ones nothing provides are listed, with the request in another folder that sets them.
 - In the app, **Flows** in the sidebar shows each flow as a tree; ▶ Run lights each step green or red with its status and time (and the round of a `forEach` or the attempts of a `retry`), and a click shows its response and the values it saved. Drag a step to move it. Right-click a request → *Add to flow…*; a request used by flows shows *In N flows*.

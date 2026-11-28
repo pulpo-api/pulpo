@@ -33,6 +33,85 @@ export interface RequestEntry {
   datasets?: Dataset[];
 }
 
+type Json = Record<string, unknown>;
+const isObject = (v: unknown): v is Json => !!v && typeof v === "object" && !Array.isArray(v);
+
+/** Objects merge key by key; anything else replaces (as `merge_json` in pulpo-core). */
+function mergeJson(base: Json, over: Json): Json {
+  const out: Json = { ...base };
+  for (const [k, v] of Object.entries(over)) out[k] = isObject(out[k]) && isObject(v) ? mergeJson(out[k] as Json, v) : v;
+  return out;
+}
+
+const VAR_MARK = "@@pulpo-var-";
+
+/** A JSON body that may hold unquoted `{{variables}}` (`"userId": {{userId}}`), parsed with
+ * them as marker strings (as `parse_json_body` in pulpo-core); null if it is not JSON. */
+function parseJsonBody(body: string): { value: unknown; vars: string[] } | null {
+  try {
+    return { value: JSON.parse(body), vars: [] };
+  } catch {
+    /* maybe unquoted variables */
+  }
+  const vars: string[] = [];
+  let out = "";
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i];
+    if (!inString && body.startsWith("{{", i)) {
+      const end = body.indexOf("}}", i);
+      if (end >= 0) {
+        out += `"${VAR_MARK}${vars.length}@@"`;
+        vars.push(body.slice(i, end + 2));
+        i = end + 1;
+        continue;
+      }
+    }
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (c === "\\") escaped = true;
+      else if (c === '"') inString = false;
+    } else if (c === '"') inString = true;
+    out += c;
+  }
+  try {
+    return { value: JSON.parse(out), vars };
+  } catch {
+    return null;
+  }
+}
+
+/** The browser preview's `apply_dataset`: the set's fields go into the JSON body and become
+ * variables of the send. */
+export function withDataset(entry: RequestEntry, name: string, vars: Record<string, string>): { entry: RequestEntry; fields: Record<string, string> } {
+  const set = (entry.datasets ?? []).find((d) => d.name === name);
+  if (!set) throw `no data set ${name} in ${entry.name}`;
+  let data: unknown = {};
+  if (set.data.trim()) {
+    try {
+      data = JSON.parse(set.data);
+    } catch {
+      // `{"id": {{userId}}}` is JSON once its variables are in.
+      try {
+        data = JSON.parse(resolveText(set.data, vars, new Set()));
+      } catch {
+        data = null;
+      }
+    }
+  }
+  if (!isObject(data)) throw `data set ${name}: its data is not a JSON object`;
+  let body = entry.request.body;
+  const parsed = parseJsonBody(body ?? "");
+  if (parsed && isObject(parsed.value)) {
+    let text = JSON.stringify(mergeJson(parsed.value, data), null, 2);
+    parsed.vars.forEach((v, i) => (text = text.split(`"${VAR_MARK}${i}@@"`).join(v)));
+    body = text;
+  }
+  const fields = Object.fromEntries(Object.entries(data).map(([k, v]) => [k, typeof v === "string" ? v : JSON.stringify(v)]));
+  return { entry: { ...entry, name: `${entry.name} · ${name}`, request: { ...entry.request, body } }, fields };
+}
+
 /** A login of Francisco, of María…: `data` is JSON text whose fields go into the JSON body
  * and are `{{variables}}` of the step. */
 export interface Dataset {
@@ -71,6 +150,8 @@ export interface RunOptions {
   data: DataRow;
   retries: number;
   updateSnapshots: boolean;
+  /** One of the request's data sets to send it with ("" or none: as it is). */
+  dataset?: string;
 }
 
 export interface LoadOptions {
@@ -641,6 +722,14 @@ export interface LiveAction {
   id: string;
 }
 
+/** One run of "run with each data set". */
+export interface EachRun {
+  dataset: string;
+  report?: FlowReport;
+  error?: string;
+  durationMs: number;
+}
+
 export interface FlowReport {
   flow: string;
   passed: boolean;
@@ -905,6 +994,8 @@ export interface WorkspaceBackend {
   /** `datasets`: step path → data set for this run ("" = the request as it is). */
   runFlow?(root: string, id: string, environmentId: string, datasets?: Record<string, string>): Promise<FlowReport>;
   onFlowStep?(handler: (event: FlowStepEvent) => void): Promise<() => void>;
+  /** Runs the flow once per data set of a step, all at once (one user per set). */
+  runFlowEach?(root: string, id: string, environmentId: string, datasets: Record<string, string>, step: string): Promise<EachRun[]>;
   /** Desktop only: the pulpo:// link to a request. */
   requestLink?(root: string, requestId: string): Promise<string>;
   /** Desktop only: reads a pulpo:// link and finds its workspace among `roots`. */
@@ -1149,6 +1240,8 @@ const tauriBackend: WorkspaceBackend = {
   flowUsage: (root) => invoke<Record<string, string[]>>("flow_usage", { root }),
   runFlow: (root, id, environmentId, datasets) =>
     invoke<FlowReport>("run_flow", { root, id, environmentId: environmentId || null, datasets: datasets ?? null }),
+  runFlowEach: (root, id, environmentId, datasets, step) =>
+    invoke<EachRun[]>("run_flow_each", { root, id, environmentId: environmentId || null, datasets, step }),
   async onFlowStep(handler) {
     const { listen } = await import("@tauri-apps/api/event");
     return listen<FlowStepEvent>("flow-step", (event) => handler(event.payload));
@@ -1528,7 +1621,9 @@ function memoryBackend(): WorkspaceBackend {
         });
       if (!find(workspace.tree)) throw { kind: "invalidPath", message: folderId } satisfies CollectionError;
     },
-    async run(_root, entry, environmentId, options) {
+    async run(_root, sent, environmentId, given) {
+      let entry = sent;
+      let options = given;
       const report: RunReport = {
         id: entry.id,
         name: entry.name,
@@ -1540,6 +1635,18 @@ function memoryBackend(): WorkspaceBackend {
         iteration: options?.iteration ?? 0,
         attempts: 1,
       };
+      if (options?.dataset) {
+        try {
+          const vars = { ...(environmentId ? this.browserVariables!(environmentId) : {}), ...(options.data ?? {}) };
+          const applied = withDataset(entry, options.dataset, vars);
+          entry = applied.entry;
+          report.name = entry.name;
+          options = { ...options, data: { ...(options.data ?? {}), ...applied.fields } };
+        } catch (e) {
+          report.error = { kind: "other", message: String(e) };
+          return report;
+        }
+      }
       if (/^\s*grpcs?:\/\//i.test(entry.request.url)) {
         report.error = { kind: "other", message: "gRPC calls are made by the desktop app; a browser can only speak gRPC-Web." };
         return report;

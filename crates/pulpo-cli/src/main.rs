@@ -733,7 +733,7 @@ fn run_sync(args: &[String]) -> ExitCode {
 
 fn run_flow_command(args: &[String]) -> ExitCode {
     use pulpo_core::flow;
-    const USAGE: &str = "flow: expected ls, show <FLOW> or run <FLOW> [-w DIR] [-e ENV] [--data STEP=SET] [--junit F] [--html F] [--summary F]";
+    const USAGE: &str = "flow: expected ls, show <FLOW> or run <FLOW> [-w DIR] [-e ENV] [--data STEP=SET] [--each STEP] [--junit F] [--html F] [--summary F]";
     let Some(action) = args.first() else {
         return usage_error(USAGE);
     };
@@ -742,6 +742,7 @@ fn run_flow_command(args: &[String]) -> ExitCode {
     let mut env_name: Option<String> = None;
     let mut outputs: Vec<(String, PathBuf)> = Vec::new();
     let mut choices: std::collections::HashMap<String, String> = Default::default();
+    let mut each: Option<String> = None;
     let mut rest = args.iter().skip(1);
     while let Some(arg) = rest.next() {
         match arg.as_str() {
@@ -758,6 +759,10 @@ fn run_flow_command(args: &[String]) -> ExitCode {
                     choices.insert(step.trim().to_string(), set.trim().to_string());
                 }
                 _ => return usage_error("flow: --data needs STEP=SET, like 1=maria"),
+            },
+            "--each" => match rest.next() {
+                Some(step) => each = Some(step.trim().to_string()),
+                None => return usage_error("flow: --each needs a STEP, like 1"),
             },
             flag @ ("--junit" | "--html" | "--summary") => match rest.next() {
                 Some(f) => outputs.push((flag.to_string(), PathBuf::from(f))),
@@ -847,6 +852,53 @@ fn run_flow_command(args: &[String]) -> ExitCode {
                 Ok(runtime) => runtime,
                 Err(e) => return fail(format!("could not start the runtime: {e}")),
             };
+            // One run per data set of a step, all at once: a line per user.
+            if let Some(step) = &each {
+                let runs = match runtime.block_on(flow::run_flow_each(
+                    &dir,
+                    &target,
+                    environment_id.as_deref(),
+                    &Keychain,
+                    &choices,
+                    step,
+                )) {
+                    Ok(runs) => runs,
+                    Err(e) => return fail(e),
+                };
+                for run in &runs {
+                    let detail = match (&run.report, &run.error) {
+                        (_, Some(e)) => e.clone(),
+                        (Some(report), _) => report
+                            .steps
+                            .iter()
+                            .find(|s| s.state == "failed")
+                            .map(|s| {
+                                let what = s
+                                    .report
+                                    .as_ref()
+                                    .map(|r| r.name.clone())
+                                    .or(s.note.clone())
+                                    .unwrap_or_default();
+                                format!("fails at step {}: {what}", s.path)
+                            })
+                            .unwrap_or_default(),
+                        _ => String::new(),
+                    };
+                    println!(
+                        "{} {:<20} {:>6} ms  {detail}",
+                        if run.passed() { "✓" } else { "✗" },
+                        run.dataset,
+                        run.duration_ms
+                    );
+                }
+                let passed = runs.iter().filter(|r| r.passed()).count();
+                println!("\n{passed}/{} data sets passed", runs.len());
+                return if passed == runs.len() {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::FAILURE
+                };
+            }
             let mut print = |event: &flow::StepEvent| match event.state.as_str() {
                 "skipped" => match &event.note {
                     Some(note) => println!("- {}  skipped ({note})", event.path),
@@ -1555,6 +1607,7 @@ fn run_run(args: &[String]) -> ExitCode {
                 .cloned()
                 .unwrap_or_default(),
             retries: options.retries,
+            dataset: None,
             update_snapshots: options.update_snapshots,
         };
         for entry in &requests {

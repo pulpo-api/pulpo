@@ -1287,6 +1287,33 @@ async fn run_flow(
     result
 }
 
+/// Runs a flow once per data set of a step, all at once (one user per set).
+#[tauri::command]
+async fn run_flow_each(
+    root: String,
+    id: String,
+    environment_id: Option<String>,
+    datasets: Option<std::collections::HashMap<String, String>>,
+    step: String,
+) -> Result<Vec<flow::EachRun>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())?;
+        runtime.block_on(flow::run_flow_each(
+            Path::new(&root),
+            &id,
+            environment_id.as_deref(),
+            &Keychain,
+            &datasets.unwrap_or_default(),
+            &step,
+        ))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// The pulpo:// link to a request.
 #[tauri::command]
 async fn request_link(root: String, request_id: String) -> Result<String, String> {
@@ -1607,6 +1634,7 @@ pub fn run() {
             mqtt_close,
             flow_usage,
             run_flow,
+            run_flow_each,
             scan_contracts,
             open_link,
             openapi_check,

@@ -2,7 +2,7 @@
 import { t } from "../i18n";
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import CodeEditor from "./CodeEditor.vue";
-import { backend, type FlowPlanNode, type FlowStepEvent, type Flow } from "../workspace";
+import { backend, type EachRun, type FlowPlanNode, type FlowStepEvent, type Flow } from "../workspace";
 
 const props = defineProps<{ root: string; flowId: string; environmentId: string; environmentName: string }>();
 const emit = defineEmits<{ close: []; open: [requestId: string]; changed: []; deleted: [] }>();
@@ -66,6 +66,7 @@ async function run() {
   note.value = "";
   states.value = {};
   selectedPath.value = "";
+  eachRuns.value = null;
   ranWith.value = Object.fromEntries(nodes.value.filter((n) => n.kind === "request").map((n) => [n.path, datasetOf(n)]));
   try {
     const report = await backend.runFlow(props.root, props.flowId, props.environmentId, choices.value);
@@ -74,6 +75,58 @@ async function run() {
     problem.value = String(e);
   }
   running.value = false;
+}
+
+// ---- "run with each data set": one user per set of a step, all at once
+const eachSteps = computed(() => nodes.value.filter((n) => n.kind === "request" && (n.datasets?.length ?? 0) > 1));
+const eachStep = ref("");
+watch(
+  eachSteps,
+  (list) => {
+    if (!list.some((n) => n.path === eachStep.value)) eachStep.value = list[0]?.path ?? "";
+  },
+  { immediate: true },
+);
+const eachRuns = ref<EachRun[] | null>(null);
+/** The data set whose run the diagram shows. */
+const eachShown = ref("");
+
+async function runEach() {
+  if (!backend.runFlowEach || !eachStep.value) return;
+  running.value = true;
+  problem.value = "";
+  note.value = "";
+  states.value = {};
+  selectedPath.value = "";
+  eachRuns.value = null;
+  try {
+    const runs = await backend.runFlowEach(props.root, props.flowId, props.environmentId, choices.value, eachStep.value);
+    eachRuns.value = runs;
+    note.value = t("{0}/{1} data sets passed.", { 0: runs.filter((r) => r.report?.passed).length, 1: runs.length });
+    const first = runs.find((r) => !r.report?.passed) ?? runs[0];
+    if (first) showEach(first);
+  } catch (e) {
+    problem.value = String(e);
+  }
+  running.value = false;
+}
+
+/** Puts one user's run on the diagram. */
+function showEach(run: EachRun) {
+  eachShown.value = run.dataset;
+  selectedPath.value = "";
+  ranWith.value = Object.fromEntries(
+    nodes.value.filter((n) => n.kind === "request").map((n) => [n.path, n.path === eachStep.value ? run.dataset : datasetOf(n)]),
+  );
+  states.value = Object.fromEntries((run.report?.steps ?? []).map((s) => [s.path, s]));
+  const failing = run.report?.steps.find((s) => s.state === "failed");
+  if (failing) selectedPath.value = failing.path;
+}
+
+function eachProblem(run: EachRun): string {
+  if (run.error) return run.error;
+  const failing = run.report?.steps.find((s) => s.state === "failed");
+  return failing ? t("fails at step {0}", { 0: failing.path }) : "";
 }
 
 async function saveYaml() {
@@ -216,6 +269,17 @@ function prettyBody(body: string): string {
         >
           {{ running ? $t("Running…") : "▶ Run" }}
         </button>
+        <select v-if="eachSteps.length > 1" v-model="eachStep" :disabled="running" :title="$t('Step whose data sets to run with')">
+          <option v-for="n in eachSteps" :key="n.path" :value="n.path">{{ n.path }} · {{ n.name }}</option>
+        </select>
+        <button
+          v-if="eachSteps.length && backend.runFlowEach"
+          :disabled="running || !!broken.length"
+          :title="$t('Run the flow once per data set of step {0}, all at once', { 0: eachStep })"
+          @click="runEach"
+        >
+          {{ $t("▶ Each data set") }}
+        </button>
         <button class="ghost danger" :class="{ armed: confirmDelete }" @click="remove">
           {{ confirmDelete ? $t("Click again to delete") : $t("Delete") }}
         </button>
@@ -231,6 +295,20 @@ function prettyBody(body: string): string {
       <span v-if="note"> · {{ note }}</span>
     </p>
     <p v-else-if="note" class="summary">{{ note }}</p>
+    <div v-if="eachRuns" class="each">
+      <button
+        v-for="r in eachRuns"
+        :key="r.dataset"
+        class="each-run"
+        :class="{ bad: !r.report?.passed, on: eachShown === r.dataset }"
+        @click="showEach(r)"
+      >
+        <span>{{ r.report?.passed ? "✓" : "✗" }}</span>
+        <b>◆ {{ r.dataset }}</b>
+        <span class="muted">{{ $t("· {0} ms", { 0: r.durationMs }) }}</span>
+        <span v-if="eachProblem(r)" class="muted">· {{ eachProblem(r) }}</span>
+      </button>
+    </div>
 
     <div v-if="view === 'diagram'" class="body">
       <ol class="tree" :aria-label="$t('Steps')">
@@ -600,6 +678,31 @@ h3 {
 }
 .ds {
   margin-left: 4px;
+}
+.each {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 10px;
+}
+.each-run {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 3px 8px;
+  background: var(--surface);
+}
+.each-run b {
+  color: var(--accent);
+}
+.each-run.bad {
+  border-color: var(--m-delete);
+}
+.each-run.on {
+  box-shadow: 0 0 0 2px var(--accent-soft);
 }
 .chip.data {
   color: var(--accent);
