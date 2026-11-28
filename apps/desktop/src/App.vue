@@ -21,6 +21,7 @@ import ContractsPanel from "./components/ContractsPanel.vue";
 import MockPanel from "./components/MockPanel.vue";
 import AiPanel from "./components/AiPanel.vue";
 import ChatPanel from "./components/ChatPanel.vue";
+import HistoryPanel from "./components/HistoryPanel.vue";
 import OpenApiEditor from "./components/OpenApiEditor.vue";
 import CommandPalette, { type PaletteItem } from "./components/CommandPalette.vue";
 import { AUTHOR, AUTHOR_URL, ISSUES_URL, REPO_URL } from "./about";
@@ -47,6 +48,7 @@ import {
   type Workspace,
   type Flow,
   type RunOptions,
+  type HistoryEntry as SentEntry,
 } from "./workspace";
 
 interface Result {
@@ -177,6 +179,7 @@ const paletteItems = computed<PaletteItem[]>(() => {
     action("mock", "Mock server", () => (showMock.value = true));
     action("ai", "Your AI", () => (showAi.value = true));
     action("chat", "Chat with your AI", () => (showChat.value = true));
+    action("history", "History", () => (showHistory.value = true));
     action("open", "Open another folder", () => void openFolder());
   }
   const toggleTheme = () => (theme.value = theme.value === "dark" ? "light" : "dark");
@@ -1117,6 +1120,53 @@ function remember(id: string, result: Result) {
   historyPick[id] = 0;
 }
 
+// ---- the global history (B9.2): local, without bodies unless the person keeps them
+const HISTORY_SETTINGS = "pulpo.history";
+const showHistory = ref(false);
+const historySettings = ref<{ on: boolean; bodies: boolean }>({ on: true, bodies: false });
+try {
+  Object.assign(historySettings.value, JSON.parse(localStorage.getItem(HISTORY_SETTINGS) ?? "{}"));
+} catch {
+  /* defaults */
+}
+watch(
+  historySettings,
+  (value) => {
+    try {
+      localStorage.setItem(HISTORY_SETTINGS, JSON.stringify(value));
+    } catch {
+      /* this session only */
+    }
+  },
+  { deep: true },
+);
+
+/** Keeps a send in the history; never fails the send. */
+function recordSend(node: RequestNode, result: Result, dataset: string) {
+  const ws = workspace.value;
+  if (!ws || !historySettings.value.on || !backend.historyAdd) return;
+  const response = result.response;
+  const keep = historySettings.value.bodies;
+  const entry: SentEntry = {
+    at: new Date().toISOString(),
+    requestId: node.id,
+    name: node.name,
+    method: node.request.method,
+    url: node.request.url,
+    environment: environments.value.find((e) => e.id === activeEnvId.value)?.name ?? "",
+    dataset: dataset || undefined,
+    status: response?.status,
+    error: result.error ? (result.error.message ?? result.error.kind) : undefined,
+    durationMs: response?.durationMs,
+    sizeBytes: response?.sizeBytes,
+    testsPassed: result.tests.filter((t) => t.passed).length,
+    testsFailed: result.tests.filter((t) => !t.passed).length,
+    requestBody: keep ? (node.request.body ?? undefined) : undefined,
+    responseBody: keep && response?.bodyIsText ? response.body : undefined,
+  };
+  backend.historyAdd(ws.root, entry).catch(() => {});
+}
+
 /** Request id → data set picked next to Send (in memory, per request). */
 const sendWith = reactive<Record<string, string>>({});
 
@@ -1140,10 +1190,12 @@ async function send() {
     const options = dataset ? ({ dataset } as RunOptions) : undefined;
     const report = await backend.run(workspace.value!.root, toEntry(node), activeEnvId.value || undefined, options);
     remember(node.id, { ...report, sending: false });
+    recordSend(node, { ...report, sending: false }, dataset);
     // Scripts may have set values ({{token}} after a login, for instance).
     void loadLocalValues();
   } catch (e) {
     remember(node.id, { ...EMPTY, error: asSendError(e) });
+    recordSend(node, { ...EMPTY, error: asSendError(e) }, "");
   } finally {
     sending.delete(node.id);
   }
@@ -1235,6 +1287,7 @@ onBeforeUnmount(() => {
       :ai-live="aiLive"
       @ai="showAi = true"
       @chat="showChat = !showChat"
+      @history="showHistory = true"
       :flows="flows"
       :open-flow-id="flowView"
       @open-flow="openFlow"
@@ -1591,6 +1644,14 @@ onBeforeUnmount(() => {
 
     <MockPanel v-if="showMock && workspace" :workspace="workspace" @close="showMock = false" />
     <AiPanel v-if="showAi && workspace" v-model:live="aiLive" :workspace="workspace" @close="showAi = false" />
+    <HistoryPanel
+      v-if="showHistory && workspace"
+      v-model:settings="historySettings"
+      :root="workspace.root"
+      :known="requestNames"
+      @close="showHistory = false"
+      @open="(id) => { showHistory = false; openRequestById(id); }"
+    />
     <ChatPanel
       v-if="showChat && workspace"
       :root="workspace.root"

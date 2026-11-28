@@ -566,6 +566,12 @@ Cursor, VS Code (Copilot), Windsurf, Gemini CLI, Codex and any other MCP client 
 
 Secret values never reach the AI: they are replaced by `••••` in everything a tool returns, and requests keep `{{variables}}`. Environments named like production (`prod`, `prd`, `production`, `live`) are refused unless the AI passes `confirmProduction`, which it should only do after you say yes.
 
+## History
+
+🕘 in the sidebar (or Ctrl+P → *History*) lists everything you sent from the workspace, newest first, by day: time, status, method, request, data set, environment, duration and tests. Search by name, URL, status (`404`) or environment, and open the request again with a click. `pulpo history [words] [-n 50]` shows the same in a terminal.
+
+It stays on your computer in `.pulpo/history.jsonl` (never in git, the last 1,000 sends) and keeps URLs as written in the collection, with their `{{variables}}`, never the resolved values. Bodies are **not** kept unless you tick *Also keep bodies* (responses can hold personal data or tokens); *Keep history* turns it off, and *Clear* (or `pulpo history --clear`) forgets it.
+
 ## Chat with your AI inside Pulpo
 
 The 💬 button opens a chat with **the AI you choose**: a model on your computer (Ollama, LM Studio: free, nothing leaves your machine) or your own key for Anthropic, OpenAI, Google Gemini, Mistral, DeepSeek, Groq, OpenRouter or any OpenAI-compatible server. Pulpo pays for nothing and sends nothing anywhere else; keys go to the system keychain.

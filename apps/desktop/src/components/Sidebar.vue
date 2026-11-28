@@ -50,6 +50,7 @@ const emit = defineEmits<{
   contracts: [];
   mock: [];
   ai: [];
+  history: [];
   chat: [];
   openFlow: [id: string];
   newFlow: [name: string];
@@ -248,6 +249,7 @@ function confirm() {
         <button v-if="persistent" class="icon" :title="$t('Mock server: your examples as a fake API')" @click="emit('mock')">◎</button>
         <button class="icon" :class="{ 'ai-on': aiLive }" :title="$t('Your AI: connect it and let it see the app')" @click="emit('ai')">✦</button>
         <button class="icon" :title="$t('Chat with your AI')" @click="emit('chat')">💬</button>
+        <button class="icon" :title="$t('History: everything you sent')" @click="emit('history')">🕘</button>
         <button v-if="persistent" class="icon" :title="$t('Open another folder')" @click="emit('open')">⇄</button>
       </div>
       <div class="actions">

@@ -103,6 +103,13 @@ COMMANDS:
                --data 1=maria sends step 1 with the request's data set 'maria'
                (--data 1= sends it as the request is), for this run only.
                Stops at the first failing step; exits with 1 if it fails.
+               --each 1 runs the flow once per data set of step 1, all at once.
+    flow from-har <FILE.har> --name NAME [--folder ID] [-w DIR]
+               A HAR capture's API calls become a folder and a flow; values a
+               response gave and a later request sent back become variables.
+    history [QUERY] [-w DIR] [-n N] [--clear]
+               What the app sent, newest first (.pulpo/history.jsonl, local):
+               time, status, method, request and environment.
     mcp [-w DIR]
                Serve the collection to your AI over MCP (stdio): Claude Code,
                Cursor, Copilot… can list, read, run, create and edit requests,
@@ -172,6 +179,7 @@ fn main() -> ExitCode {
         Some("link") => run_link(&args[1..]),
         Some("mcp") => run_mcp(&args[1..]),
         Some("flow") => run_flow_command(&args[1..]),
+        Some("history") => run_history(&args[1..]),
         Some("scan") => run_scan(&args[1..]),
         Some("lint") => run_lint(&args[1..]),
         Some("mock") => run_mock(&args[1..]),
@@ -183,6 +191,71 @@ fn main() -> ExitCode {
         Some("auth") => run_auth(&args[1..]),
         Some(other) => usage_error(&format!("unknown command: {other}")),
     }
+}
+
+fn run_history(args: &[String]) -> ExitCode {
+    use pulpo_core::history;
+    let mut dir = PathBuf::from(".");
+    let mut limit = 30;
+    let mut clear = false;
+    let mut words: Vec<String> = Vec::new();
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "-w" | "--workspace" => match rest.next() {
+                Some(d) => dir = PathBuf::from(d),
+                None => return usage_error("history: -w needs a DIR"),
+            },
+            "-n" => match rest.next().and_then(|n| n.parse().ok()) {
+                Some(n) => limit = n,
+                None => return usage_error("history: -n needs a number (0 = all)"),
+            },
+            "--clear" => clear = true,
+            other if !other.starts_with('-') => words.push(other.to_string()),
+            _ => return usage_error("history: expected [QUERY] [-w DIR] [-n N] [--clear]"),
+        }
+    }
+    if clear {
+        return match history::clear(&dir) {
+            Ok(()) => {
+                println!("History cleared.");
+                ExitCode::SUCCESS
+            }
+            Err(e) => fail(e),
+        };
+    }
+    let entries = history::list(&dir, &words.join(" "), limit);
+    if entries.is_empty() {
+        println!("Nothing sent yet (the app keeps what it sends in .pulpo/history.jsonl).");
+    }
+    for e in entries {
+        let outcome = match (e.status, &e.error) {
+            (Some(s), _) => s.to_string(),
+            (None, Some(err)) => format!("✗ {err}"),
+            _ => "—".into(),
+        };
+        let at = e.at.get(..19).unwrap_or(&e.at).replace('T', " ");
+        let tests = if e.tests_passed + e.tests_failed > 0 {
+            format!(
+                "  tests {}/{}",
+                e.tests_passed,
+                e.tests_passed + e.tests_failed
+            )
+        } else {
+            String::new()
+        };
+        let set = e.dataset.map(|d| format!(" · {d}")).unwrap_or_default();
+        let env = if e.environment.is_empty() {
+            String::new()
+        } else {
+            format!("  [{}]", e.environment)
+        };
+        println!(
+            "{at}  {outcome:<4} {:<7} {}{set}  {}{env}{tests}",
+            e.method, e.name, e.url
+        );
+    }
+    ExitCode::SUCCESS
 }
 
 /// Splits `[DIR] [flags]` into the directory (default: current) and the remaining flags.

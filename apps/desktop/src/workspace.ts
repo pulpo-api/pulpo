@@ -722,6 +722,26 @@ export interface LiveAction {
   id: string;
 }
 
+/** One send of the global history (`.pulpo/history.jsonl`). */
+export interface HistoryEntry {
+  at: string;
+  requestId: string;
+  name: string;
+  method: string;
+  /** As in the collection, with its {{variables}}. */
+  url: string;
+  environment: string;
+  dataset?: string;
+  status?: number;
+  error?: string;
+  durationMs?: number;
+  sizeBytes?: number;
+  testsPassed: number;
+  testsFailed: number;
+  requestBody?: string;
+  responseBody?: string;
+}
+
 /** What "new flow from a HAR" made. */
 export interface HarFlow {
   flow: Flow;
@@ -1006,6 +1026,10 @@ export interface WorkspaceBackend {
   runFlow?(root: string, id: string, environmentId: string, datasets?: Record<string, string>): Promise<FlowReport>;
   onFlowStep?(handler: (event: FlowStepEvent) => void): Promise<() => void>;
   /** Runs the flow once per data set of a step, all at once (one user per set). */
+  /** The global history: what was sent, newest first. */
+  historyAdd?(root: string, entry: HistoryEntry): Promise<void>;
+  historyList?(root: string, query: string, limit: number): Promise<HistoryEntry[]>;
+  historyClear?(root: string): Promise<void>;
   /** Desktop only: picks a .har file. */
   pickHarFile?(): Promise<string | null>;
   /** A new folder with a HAR's API calls and a flow chaining them. */
@@ -1255,6 +1279,9 @@ const tauriBackend: WorkspaceBackend = {
   flowUsage: (root) => invoke<Record<string, string[]>>("flow_usage", { root }),
   runFlow: (root, id, environmentId, datasets) =>
     invoke<FlowReport>("run_flow", { root, id, environmentId: environmentId || null, datasets: datasets ?? null }),
+  historyAdd: (root, entry) => invoke<void>("history_add", { root, entry }),
+  historyList: (root, query, limit) => invoke<HistoryEntry[]>("history_list", { root, query, limit }),
+  historyClear: (root) => invoke<void>("history_clear", { root }),
   async pickHarFile() {
     const { open } = await import("@tauri-apps/plugin-dialog");
     const picked = await open({
@@ -1354,6 +1381,8 @@ function schemaNames(introspection: string): Set<string> {
   return out;
 }
 
+const previewHistory: HistoryEntry[] = [];
+
 function memoryBackend(): WorkspaceBackend {
   // The browser preview keeps schemas for this session only.
   const graphqlCache = new Map<string, GraphqlSchema>();
@@ -1442,6 +1471,24 @@ function memoryBackend(): WorkspaceBackend {
 
   return {
     persistent: false,
+    // The preview keeps its history in memory, like everything else.
+    async historyAdd(_root, entry) {
+      previewHistory.push(entry);
+      if (previewHistory.length > 1000) previewHistory.shift();
+    },
+    async historyList(_root, query, limit) {
+      const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+      const found = [...previewHistory]
+        .reverse()
+        .filter((e) => {
+          const text = `${e.name} ${e.url} ${e.method} ${e.status ?? ""} ${e.environment} ${e.requestId}`.toLowerCase();
+          return words.every((w) => text.includes(w));
+        });
+      return limit > 0 ? found.slice(0, limit) : found;
+    },
+    async historyClear() {
+      previewHistory.length = 0;
+    },
     pickFolder: async () => null,
     open: async () => clone(workspace),
     init: async () => clone(workspace),

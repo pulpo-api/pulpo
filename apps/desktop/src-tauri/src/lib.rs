@@ -1337,6 +1337,27 @@ fn flow_from_har(
     )
 }
 
+/// Adds a send to the workspace's history (`.pulpo/history.jsonl`).
+#[tauri::command]
+fn history_add(root: String, entry: pulpo_core::history::HistoryEntry) -> Result<(), String> {
+    pulpo_core::history::append(Path::new(&root), &entry).map_err(|e| e.to_string())
+}
+
+/// The history, newest first, filtered by words.
+#[tauri::command]
+fn history_list(
+    root: String,
+    query: String,
+    limit: usize,
+) -> Vec<pulpo_core::history::HistoryEntry> {
+    pulpo_core::history::list(Path::new(&root), &query, limit)
+}
+
+#[tauri::command]
+fn history_clear(root: String) -> Result<(), String> {
+    pulpo_core::history::clear(Path::new(&root)).map_err(|e| e.to_string())
+}
+
 /// The pulpo:// link to a request.
 #[tauri::command]
 async fn request_link(root: String, request_id: String) -> Result<String, String> {
@@ -1659,6 +1680,9 @@ pub fn run() {
             run_flow,
             run_flow_each,
             flow_from_har,
+            history_add,
+            history_list,
+            history_clear,
             scan_contracts,
             open_link,
             openapi_check,
