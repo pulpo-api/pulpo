@@ -97,6 +97,30 @@ impl GitAccount {
     }
 }
 
+/// Changes the name and e-mail an account commits with (GitHub gives a no-reply or a
+/// "+alias" address; many people commit with their work e-mail).
+pub fn set_identity(
+    accounts: &mut [GitAccount],
+    id: &str,
+    name: &str,
+    email: &str,
+) -> Result<GitAccount, String> {
+    let (name, email) = (name.trim(), email.trim());
+    if name.is_empty() {
+        return Err("write the name for commits".into());
+    }
+    if !email.is_empty() && (!email.contains('@') || email.contains(char::is_whitespace)) {
+        return Err(format!("`{email}` is not an e-mail address"));
+    }
+    let account = accounts
+        .iter_mut()
+        .find(|a| a.id == id)
+        .ok_or("that git account no longer exists")?;
+    account.name = name.to_string();
+    account.email = email.to_string();
+    Ok(account.clone())
+}
+
 pub fn token_key(id: &str) -> String {
     format!("git-token:{id}")
 }
@@ -957,6 +981,24 @@ pub(crate) mod tests {
         let old: GitAccount =
             serde_json::from_str(&json.replace(",\"source\":\"credentialManager\"", "")).unwrap();
         assert_eq!(old.source, TokenSource::Keychain);
+    }
+
+    #[test]
+    fn the_commit_identity_can_be_changed() {
+        let mut list = vec![github("a1", "ana"), github("b2", "ana-company")];
+        let changed = set_identity(&mut list, "b2", " Ana (Company) ", "ana@company.com").unwrap();
+        assert_eq!(
+            (changed.name.as_str(), changed.email.as_str()),
+            ("Ana (Company)", "ana@company.com")
+        );
+        assert_eq!(list[0].email, "ana@example.com", "the other account stays");
+        assert!(set_identity(&mut list, "b2", "", "x@y.z").is_err());
+        assert!(set_identity(&mut list, "b2", "Ana", "not an e-mail").is_err());
+        assert!(set_identity(&mut list, "zz", "Ana", "").is_err());
+        let auth = GitAuth::new(&list[1], String::new());
+        assert!(auth
+            .identity_config()
+            .contains(&"user.email=ana@company.com".to_string()));
     }
 
     #[test]

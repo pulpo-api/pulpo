@@ -178,6 +178,27 @@ async function add() {
   busy.value = "";
 }
 
+// ---- the name and e-mail an account commits with
+const editing = ref<string | null>(null);
+const identity = ref({ name: "", email: "" });
+function startEdit(a: GitAccount) {
+  editing.value = a.id;
+  identity.value = { name: a.name, email: a.email };
+  problem.value = "";
+}
+async function saveIdentity() {
+  if (!editing.value) return;
+  try {
+    const a = await backend.gitAccountIdentity!(editing.value, identity.value.name, identity.value.email);
+    editing.value = null;
+    await load();
+    note.value = t("Commits with {0} now go as {1}.", { 0: a.login, 1: `${a.name} <${a.email}>` });
+    emit("changed");
+  } catch (e) {
+    problem.value = String(e);
+  }
+}
+
 const confirmRemove = ref<string | null>(null);
 async function remove(id: string) {
   if (confirmRemove.value !== id) {
@@ -267,17 +288,35 @@ const sharedAccount = computed(() => accounts.value.find((a) => a.id === sharedO
       <template v-else>
         <div class="accounts">
           <p v-if="!accounts.length && !adding" class="muted">{{ $t("No accounts yet: Pulpo uses git's own credentials. Add one to choose per collection.") }}</p>
-          <div v-for="a in accounts" :key="a.id" class="account" :class="{ on: sharedOf === a.id }">
+          <template v-for="a in accounts" :key="a.id">
+          <div class="account" :class="{ on: sharedOf === a.id }">
             <span class="provider">{{ providerName(a.provider) }}</span>
             <span class="who">
               <span><b>{{ a.login }}</b> <span class="muted">· {{ a.host }}</span></span>
               <span class="muted small"><template v-if="a.email">{{ a.name }} &lt;{{ a.email }}&gt; · </template>{{ sourceLabel(a) }}</span>
             </span>
+            <button class="ghost small" :title="$t('Name and e-mail for commits')" @click="startEdit(a)">{{ $t("Edit") }}</button>
             <button class="ghost small" :disabled="busy === 'shared'" @click="showShared(a.id)">{{ $t("Shared with me") }}</button>
             <button class="ghost small danger-text" @click="remove(a.id)">
               {{ confirmRemove === a.id ? $t("Click again to remove") : $t("Remove") }}
             </button>
           </div>
+          <form v-if="editing === a.id" class="identity" @submit.prevent="saveIdentity">
+            <label>
+              {{ $t("Name for commits") }}
+              <input v-model="identity.name" spellcheck="false" />
+            </label>
+            <label>
+              {{ $t("E-mail for commits") }}
+              <input v-model="identity.email" spellcheck="false" type="email" />
+            </label>
+            <p class="muted small">{{ $t("Your provider shows these commits as yours when the e-mail is verified in your account there.") }}</p>
+            <span class="row">
+              <button type="button" class="ghost" @click="editing = null">{{ $t("Cancel") }}</button>
+              <button class="primary">{{ $t("Save") }}</button>
+            </span>
+          </form>
+          </template>
         </div>
 
         <button v-if="!adding" class="ghost add-btn" @click="adding = true">+ {{ $t("Add account") }}</button>
@@ -550,6 +589,21 @@ h4 {
   font: 700 28px var(--mono, monospace);
   letter-spacing: 0.15em;
   color: var(--accent);
+}
+.identity {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: -2px 0 4px;
+  padding: 12px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+}
+.identity label {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
 }
 .add-btn {
   align-self: flex-start;

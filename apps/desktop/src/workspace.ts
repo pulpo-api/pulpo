@@ -1137,6 +1137,7 @@ export interface WorkspaceBackend {
   gitAccounts?(): Promise<GitAccount[]>;
   gitAccountAdd?(provider: GitProvider, host: string, token: string, email: string | null, gitUsername: string | null): Promise<GitAccount>;
   gitAccountRemove?(id: string): Promise<void>;
+  gitAccountIdentity?(id: string, name: string, email: string): Promise<GitAccount>;
   gitCredentialManager?(): Promise<{ version: string; githubAccounts: string[] } | null>;
   gitAccountConnect?(provider: GitProvider, host: string, username: string | null): Promise<GitAccount>;
   gitDeviceAvailable?(): Promise<{ github: boolean; gitlab: boolean }>;
@@ -1429,6 +1430,7 @@ const tauriBackend: WorkspaceBackend = {
   gitAccountAdd: (provider, host, token, email, gitUsername) =>
     invoke<GitAccount>("git_account_add", { provider, host, token, email, gitUsername }),
   gitAccountRemove: (id) => invoke<void>("git_account_remove", { id }),
+  gitAccountIdentity: (id, name, email) => invoke<GitAccount>("git_account_identity", { id, name, email }),
   gitCredentialManager: () => invoke<{ version: string; githubAccounts: string[] } | null>("git_credential_manager"),
   gitAccountConnect: (provider, host, username) => invoke<GitAccount>("git_account_connect", { provider, host, username }),
   gitDeviceAvailable: () => invoke<{ github: boolean; gitlab: boolean }>("git_device_available"),

@@ -1708,6 +1708,9 @@ async fn git_account_add(
         a.provider == account.provider && a.host == account.host && a.login == account.login
     }) {
         account.id = same.id.clone();
+        // What the person set for commits stays when the account is connected again.
+        account.name = same.name.clone();
+        account.email = same.email.clone();
     }
     Keychain.set(&account.token_key(), token.trim())?;
     list.retain(|a| a.id != account.id);
@@ -1804,6 +1807,9 @@ async fn git_account_connect(
         a.provider == account.provider && a.host == account.host && a.login == account.login
     }) {
         account.id = same.id.clone();
+        // What the person set for commits stays when the account is connected again.
+        account.name = same.name.clone();
+        account.email = same.email.clone();
         // It was pasted before: the Credential Manager keeps it from now on.
         Keychain.delete(&git_accounts::token_key(&same.id))?;
     }
@@ -1908,6 +1914,9 @@ async fn git_device_poll(
         a.provider == account.provider && a.host == account.host && a.login == account.login
     }) {
         account.id = same.id.clone();
+        // What the person set for commits stays when the account is connected again.
+        account.name = same.name.clone();
+        account.email = same.email.clone();
     }
     Keychain.set(
         &account.token_key(),
@@ -1920,6 +1929,21 @@ async fn git_device_poll(
         state: "done",
         account: Some(account),
     })
+}
+
+/// Changes the name and e-mail an account commits with.
+#[tauri::command]
+fn git_account_identity(
+    app: tauri::AppHandle,
+    id: String,
+    name: String,
+    email: String,
+) -> Result<GitAccount, String> {
+    let dir = config_dir(&app)?;
+    let mut list = git_accounts::load(&dir);
+    let account = git_accounts::set_identity(&mut list, &id, &name, &email)?;
+    git_accounts::save(&dir, &list)?;
+    Ok(account)
 }
 
 #[tauri::command]
@@ -2285,6 +2309,7 @@ pub fn run() {
             git_accounts,
             git_account_add,
             git_account_remove,
+            git_account_identity,
             git_credential_manager,
             git_account_connect,
             git_device_available,
