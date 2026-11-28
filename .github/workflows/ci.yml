@@ -5,6 +5,12 @@ on:
     branches: [main]
   pull_request:
 
+# Public ids of Pulpo's OAuth apps (sign in with a code), for every job that builds the
+# app; empty: the button does not show.
+env:
+  PULPO_GITHUB_CLIENT_ID: ${{ vars.PULPO_GITHUB_CLIENT_ID }}
+  PULPO_GITLAB_CLIENT_ID: ${{ vars.PULPO_GITLAB_CLIENT_ID }}
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -17,10 +23,6 @@ jobs:
       matrix:
         os: [ubuntu-22.04, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    env:
-      # Public ids of Pulpo's OAuth apps (sign in with a code); empty: the button does not show.
-      PULPO_GITHUB_CLIENT_ID: ${{ vars.PULPO_GITHUB_CLIENT_ID }}
-      PULPO_GITLAB_CLIENT_ID: ${{ vars.PULPO_GITLAB_CLIENT_ID }}
     steps:
       - uses: actions/checkout@v4
 
