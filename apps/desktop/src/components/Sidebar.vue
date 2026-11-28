@@ -64,6 +64,50 @@ const emit = defineEmits<{
 
 const query = ref("");
 const treeNav = ref<HTMLElement | null>(null);
+
+/** Share of the height for the flows (the requests get the rest); dragged on the line between them, remembered. */
+const FLOWS_SHARE_KEY = "pulpo.flowsShare";
+const flowsShare = ref(readShare());
+function readShare(): number {
+  try {
+    const value = Number(localStorage.getItem(FLOWS_SHARE_KEY));
+    return value >= 15 && value <= 85 ? value : 40;
+  } catch {
+    return 40;
+  }
+}
+const flowsSection = ref<HTMLElement | null>(null);
+function startSplit(down: MouseEvent) {
+  const top = treeNav.value?.getBoundingClientRect().top;
+  const bottom = flowsSection.value?.getBoundingClientRect().bottom;
+  if (top === undefined || bottom === undefined || bottom <= top) return;
+  down.preventDefault();
+  const move = (e: MouseEvent) => {
+    const share = ((bottom - e.clientY) / (bottom - top)) * 100;
+    flowsShare.value = Math.round(Math.min(85, Math.max(15, share)));
+  };
+  const up = () => {
+    window.removeEventListener("mousemove", move);
+    window.removeEventListener("mouseup", up);
+    document.body.style.cursor = "";
+    try {
+      localStorage.setItem(FLOWS_SHARE_KEY, String(flowsShare.value));
+    } catch {
+      /* not remembered; nothing else breaks */
+    }
+  };
+  document.body.style.cursor = "row-resize";
+  window.addEventListener("mousemove", move);
+  window.addEventListener("mouseup", up);
+}
+function resetSplit() {
+  flowsShare.value = 40;
+  try {
+    localStorage.removeItem(FLOWS_SHARE_KEY);
+  } catch {
+    /* ignore */
+  }
+}
 watch(
   () => props.selectedId,
   () =>
@@ -278,7 +322,7 @@ function confirm() {
         @keydown.esc="creating = null"
         @blur="creating = null"
       />
-      <nav ref="treeNav" @dragover="onDragOverEmpty" @drop="onDropOnEmpty">
+      <nav ref="treeNav" :style="persistent ? { flex: `${100 - flowsShare} 1 0` } : undefined" @dragover="onDragOverEmpty" @drop="onDropOnEmpty">
         <TreeView
           :key="workspace.root"
           :nodes="visibleTree"
@@ -297,7 +341,16 @@ function confirm() {
         <p v-if="!workspace.tree.length" class="empty">{{ $t("Empty workspace. Add a request to start.") }}</p>
         <p v-else-if="!visibleTree.length" class="empty">{{ $t("No request matches “{0}”.", { 0: query }) }}</p>
       </nav>
-      <section v-if="persistent" class="flows" :aria-label="$t('Flows')">
+      <div
+        v-if="persistent"
+        class="split"
+        role="separator"
+        aria-orientation="horizontal"
+        :title="$t('Drag to share the height between requests and flows; double-click resets it')"
+        @mousedown="startSplit"
+        @dblclick="resetSplit"
+      ></div>
+      <section v-if="persistent" ref="flowsSection" class="flows" :style="{ flex: `${flowsShare} 1 0` }" :aria-label="$t('Flows')">
         <h4>
           <span>{{ $t("Flows") }}</span>
           <span class="flow-actions">
@@ -539,11 +592,27 @@ footer {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding: 8px 4px 4px;
-  border-top: 1px solid var(--border);
-  margin-top: 6px;
+  padding: 4px 4px 4px;
+  min-height: 0;
+  overflow-y: auto;
+}
+.split {
+  flex: none;
+  height: 9px;
+  margin: 0 -4px;
+  cursor: row-resize;
+  background: linear-gradient(var(--border), var(--border)) center / 100% 1px no-repeat;
+}
+.split:hover {
+  background: linear-gradient(var(--accent), var(--accent)) center / 100% 2px no-repeat;
 }
 .flows h4 {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface);
+  padding-top: 4px;
+  padding-bottom: 4px;
   display: flex;
   justify-content: space-between;
   align-items: center;

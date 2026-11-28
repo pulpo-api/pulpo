@@ -234,6 +234,7 @@
  "Download": "ダウンロード",
  "Drag to move this step": "ドラッグしてこのステップを移動",
  "Drag to move · double-click or F2 to rename · right-click for more": "ドラッグで移動 · ダブルクリックまたは F2 で名前変更 · 右クリックでその他",
+ "Drag to share the height between requests and flows; double-click resets it": "ドラッグでリクエストと flow の高さを配分。ダブルクリックで元に戻す",
  "Duplicate": "複製",
  "Duplicated names: {0}": "名前が重複しています: {0}",
  "Duration (s)": "期間 (秒)",

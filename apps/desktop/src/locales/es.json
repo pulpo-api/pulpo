@@ -234,6 +234,7 @@
  "Download": "Descargar",
  "Drag to move this step": "Arrastra para mover este paso",
  "Drag to move · double-click or F2 to rename · right-click for more": "Arrastra para mover · doble clic o F2 para renombrar · clic derecho para más",
+ "Drag to share the height between requests and flows; double-click resets it": "Arrastra para repartir la altura entre peticiones y flows; doble clic la restablece",
  "Duplicate": "Duplicar",
  "Duplicated names: {0}": "Nombres duplicados: {0}",
  "Duration (s)": "Duración (s)",

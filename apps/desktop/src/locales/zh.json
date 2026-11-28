@@ -234,6 +234,7 @@
  "Download": "下载",
  "Drag to move this step": "拖动以移动此步骤",
  "Drag to move · double-click or F2 to rename · right-click for more": "拖动移动 · 双击或按 F2 重命名 · 右键查看更多",
+ "Drag to share the height between requests and flows; double-click resets it": "拖动以分配请求和 flow 的高度；双击恢复默认",
  "Duplicate": "复制",
  "Duplicated names: {0}": "重复的名称：{0}",
  "Duration (s)": "时长 (s)",
