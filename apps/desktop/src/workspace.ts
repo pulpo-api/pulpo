@@ -697,6 +697,16 @@ export interface AiProvider {
   kind: "openai" | "anthropic" | "ollama";
   baseUrl: string;
   model: string;
+  /** The connection whose key this is (none: the key shared by its address, as before). */
+  keyId?: string;
+}
+
+/** One of the person's AIs, with a name: "Claude · Company A", "Ollama · personal". */
+export interface AiConnection {
+  id: string;
+  name: string;
+  preset: string;
+  provider: AiProvider;
 }
 
 export interface ChatToolCall {
@@ -1041,6 +1051,11 @@ export interface WorkspaceBackend {
   /** Desktop only: the chat with the user's own AI. Keys stay in the keychain. */
   chatKeyStatus?(provider: AiProvider): Promise<boolean>;
   chatSetKey?(provider: AiProvider, key: string): Promise<void>;
+  chatConnections?(): Promise<AiConnection[]>;
+  chatSaveConnections?(connections: AiConnection[]): Promise<void>;
+  /** The connection a collection uses (kept in its .pulpo/, never in git). */
+  chatWorkspaceConnection?(root: string): Promise<string | null>;
+  chatSetWorkspaceConnection?(root: string, id: string | null): Promise<void>;
   chatComplete?(provider: AiProvider, context: string, messages: ChatMessage[]): Promise<ChatMessage>;
   chatTool?(root: string, name: string, args: unknown, appState: unknown): Promise<{ text: string; isError: boolean }>;
   /** Connects to an MQTT broker and subscribes; every message goes to `onMessage`. */
@@ -1236,6 +1251,10 @@ const tauriBackend: WorkspaceBackend = {
   mcpCommand: (root) => invoke<{ command: string; args: string[] }>("mcp_command", { root }),
   chatKeyStatus: (provider) => invoke<boolean>("chat_key_status", { provider }),
   chatSetKey: (provider, key) => invoke<void>("chat_set_key", { provider, key }),
+  chatConnections: () => invoke<AiConnection[]>("chat_connections"),
+  chatSaveConnections: (connections) => invoke<void>("chat_save_connections", { connections }),
+  chatWorkspaceConnection: (root) => invoke<string | null>("chat_workspace_connection", { root }),
+  chatSetWorkspaceConnection: (root, id) => invoke<void>("chat_set_workspace_connection", { root, id }),
   chatComplete: (provider, context, messages) => invoke<ChatMessage>("chat_complete", { provider, context, messages }),
   chatTool: (root, name, args, appState) =>
     invoke<{ text: string; isError: boolean }>("chat_tool", { root, name, arguments: args, appState }),

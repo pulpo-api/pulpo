@@ -3,7 +3,8 @@ import { computed, nextTick, onMounted, reactive, ref, watch } from "vue";
 import { t } from "../i18n";
 import { blocks } from "../markdown";
 import MdSpans from "./MdSpans.vue";
-import { backend, type AiProvider, type ChatMessage, type ChatToolCall } from "../workspace";
+import { backend, type AiConnection, type AiProvider, type ChatMessage, type ChatToolCall } from "../workspace";
+import { conversations } from "../chatMemory";
 
 const props = defineProps<{
   root: string;
@@ -40,7 +41,8 @@ const PRESETS: Preset[] = [
   { id: "custom", name: "", kind: "openai", baseUrl: "", model: "", key: "maybe" },
 ];
 
-const SETTINGS = "pulpo.chat";
+/** Where the one AI for every collection was kept before connections. */
+const LEGACY_SETTINGS = "pulpo.chat";
 const MAX_TURNS = 15;
 
 /** Tools that change files or call an API: the person says yes first. */
@@ -65,56 +67,154 @@ function needsApproval(call: ChatToolCall): boolean {
   }
 }
 
-const settings = reactive({ preset: "ollama", kind: "openai" as AiProvider["kind"], baseUrl: "http://localhost:11434/v1", model: "" });
-try {
-  Object.assign(settings, JSON.parse(localStorage.getItem(SETTINGS) ?? "{}"));
-} catch {
-  /* defaults */
-}
-watch(settings, () => {
-  try {
-    localStorage.setItem(SETTINGS, JSON.stringify(settings));
-  } catch {
-    /* kept for this session */
-  }
-});
-
-// Ollama used to go through its OpenAI-compatible address, whose small context cut answers.
-if (settings.preset === "ollama" && settings.kind === "openai") {
-  settings.kind = "ollama";
-  settings.baseUrl = settings.baseUrl.replace(/\/v1\/?$/, "");
-}
-
-const preset = computed(() => PRESETS.find((p) => p.id === settings.preset) ?? PRESETS[PRESETS.length - 1]);
-const provider = computed<AiProvider>(() => ({ kind: settings.kind, baseUrl: settings.baseUrl.trim(), model: settings.model.trim() }));
+// ---- the person's AIs ("connections") and the one this collection uses
+const connections = ref<AiConnection[]>([]);
+/** The connection of this collection; null: not chosen yet (the chat asks, never guesses). */
+const currentId = ref<string | null>(null);
+const current = computed(() => connections.value.find((c) => c.id === currentId.value) ?? null);
+const presetOf = (c: AiConnection | null) => PRESETS.find((p) => p.id === c?.preset) ?? PRESETS[PRESETS.length - 1];
+const preset = computed(() => presetOf(current.value));
+const provider = computed<AiProvider | null>(() =>
+  current.value ? { ...current.value.provider, baseUrl: current.value.provider.baseUrl.trim(), model: current.value.provider.model.trim() } : null,
+);
 const showSettings = ref(false);
 const hasKey = ref(false);
 const keyInput = ref("");
+const loaded = ref(false);
 const available = computed(() => !!backend.chatComplete);
-const ready = computed(() => !!provider.value.baseUrl && !!provider.value.model && (preset.value.key !== "yes" || hasKey.value));
+const ready = computed(
+  () => !!provider.value && !!provider.value.baseUrl && !!provider.value.model && (preset.value.key !== "yes" || hasKey.value),
+);
+
+function newId(): string {
+  return Math.random().toString(36).slice(2, 8) + Date.now().toString(36).slice(-6);
+}
+
+/** Before connections, the chat had one AI for every collection: it becomes the first one. */
+function fromOldSettings(): AiConnection | null {
+  try {
+    const old = JSON.parse(localStorage.getItem(LEGACY_SETTINGS) ?? "null") as
+      | { preset?: string; kind?: AiProvider["kind"]; baseUrl?: string; model?: string }
+      | null;
+    if (!old?.model || !old.baseUrl) return null;
+    let kind = old.kind ?? "openai";
+    let baseUrl = old.baseUrl;
+    // Ollama used to go through its OpenAI-compatible address, whose small context cut answers.
+    if (old.preset === "ollama" && kind === "openai") {
+      kind = "ollama";
+      baseUrl = baseUrl.replace(/\/v1\/?$/, "");
+    }
+    const p = PRESETS.find((x) => x.id === old.preset);
+    // No keyId: it keeps using the key saved before.
+    return { id: newId(), name: p?.name || t("My AI"), preset: old.preset ?? "custom", provider: { kind, baseUrl, model: old.model } };
+  } catch {
+    return null;
+  }
+}
+
+let saveTimer: ReturnType<typeof setTimeout> | undefined;
+function persist() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    const list = connections.value.filter((c) => c.name.trim());
+    backend.chatSaveConnections?.(list).catch((e) => (problem.value = String(e)));
+  }, 300);
+}
+
+async function loadConnections() {
+  if (!backend.chatConnections) return;
+  try {
+    let list = await backend.chatConnections();
+    if (!list.length) {
+      const old = fromOldSettings();
+      if (old) {
+        list = [old];
+        await backend.chatSaveConnections?.(list);
+        try {
+          localStorage.removeItem(LEGACY_SETTINGS);
+        } catch {
+          /* it would migrate again, to the same thing */
+        }
+      }
+    }
+    connections.value = list;
+    await loadCollection();
+  } catch (e) {
+    problem.value = String(e);
+  }
+  loaded.value = true;
+}
+
+/** Which AI this collection uses; without one, the settings open to ask. */
+async function loadCollection() {
+  const id = (await backend.chatWorkspaceConnection?.(props.root)) ?? null;
+  currentId.value = connections.value.some((c) => c.id === id) ? id : null;
+  await refreshKey();
+  if (!ready.value) showSettings.value = true;
+}
+
+async function useConnection(id: string | null) {
+  if (id === currentId.value) return;
+  // Another AI cannot continue a conversation in another provider's format.
+  if (entries.value.length) clear();
+  currentId.value = id;
+  try {
+    await backend.chatSetWorkspaceConnection?.(props.root, id);
+  } catch (e) {
+    problem.value = String(e);
+  }
+  await refreshKey();
+}
+
+async function addConnection() {
+  const id = newId();
+  const base = PRESETS[0];
+  connections.value.push({ id, name: base.name, preset: base.id, provider: { kind: base.kind, baseUrl: base.baseUrl, model: "", keyId: id } });
+  persist();
+  await useConnection(id);
+}
+
+async function removeConnection() {
+  const c = current.value;
+  if (!c) return;
+  if (backend.chatSetKey && presetOf(c).key !== "no" && c.provider.keyId) await backend.chatSetKey(c.provider, "").catch(() => undefined);
+  connections.value = connections.value.filter((x) => x.id !== c.id);
+  persist();
+  await useConnection(null);
+}
 
 function pickPreset(id: string) {
+  const c = current.value;
   const p = PRESETS.find((x) => x.id === id);
-  if (!p) return;
-  settings.preset = p.id;
-  settings.kind = p.kind;
-  if (p.id !== "custom") settings.baseUrl = p.baseUrl;
-  settings.model = p.model;
+  if (!c || !p) return;
+  const renamed = !c.name.trim() || PRESETS.some((x) => x.name && x.name === c.name);
+  c.preset = p.id;
+  c.provider.kind = p.kind;
+  if (p.id !== "custom") c.provider.baseUrl = p.baseUrl;
+  c.provider.model = p.model;
+  if (renamed && p.name) c.name = p.name;
+  persist();
 }
 
 async function refreshKey() {
   try {
-    hasKey.value = backend.chatKeyStatus ? await backend.chatKeyStatus(provider.value) : false;
+    hasKey.value = backend.chatKeyStatus && provider.value ? await backend.chatKeyStatus(provider.value) : false;
   } catch {
     hasKey.value = false;
   }
 }
-watch(() => [settings.kind, settings.baseUrl], refreshKey);
+watch(() => [current.value?.provider.kind, current.value?.provider.baseUrl, current.value?.id], refreshKey);
 
 async function saveKey(value: string) {
-  if (!backend.chatSetKey) return;
+  const c = current.value;
+  if (!backend.chatSetKey || !c) return;
+  // A connection made before keyIds gets its own key from now on.
+  if (!c.provider.keyId && value) {
+    c.provider.keyId = c.id;
+    persist();
+  }
   try {
-    await backend.chatSetKey(provider.value, value);
+    await backend.chatSetKey(provider.value!, value);
     keyInput.value = "";
     await refreshKey();
   } catch (e) {
@@ -134,10 +234,23 @@ watch(
 
 onMounted(async () => {
   if (props.prefill) draft.value = props.prefill;
-  await refreshKey();
-  if (!ready.value) showSettings.value = true;
+  await loadConnections();
   input.value?.focus();
 });
+
+// Another collection: its own AI and its own conversation.
+watch(
+  () => props.root,
+  async (root, before) => {
+    stop();
+    conversations.set(before, entries.value);
+    entries.value = (conversations.get(root) as Entry[] | undefined) ?? [];
+    conversations.set(root, entries.value);
+    problem.value = "";
+    showSettings.value = false;
+    await loadCollection();
+  },
+);
 
 // ---- the conversation: in memory only (responses can hold sensitive data)
 interface Entry {
@@ -145,7 +258,8 @@ interface Entry {
   /** For assistant tool calls: their state and result, by call id. */
   calls?: Record<string, { state: "asking" | "running" | "done" | "declined"; result?: string; isError?: boolean; open?: boolean }>;
 }
-const entries = ref<Entry[]>([]);
+const entries = ref<Entry[]>((conversations.get(props.root) as Entry[] | undefined) ?? []);
+conversations.set(props.root, entries.value);
 const draft = ref("");
 const busy = ref(false);
 const problem = ref("");
@@ -172,7 +286,7 @@ async function send() {
   stopped = false;
   try {
     for (let turn = 0; turn < MAX_TURNS && !stopped; turn++) {
-      const reply = await backend.chatComplete!(provider.value, props.context(), wire());
+      const reply = await backend.chatComplete!(provider.value!, props.context(), wire());
       const entry: Entry = { message: reply, calls: {} };
       entries.value.push(entry);
       scrollDown();
@@ -240,6 +354,7 @@ function stop() {
 function clear() {
   stop();
   entries.value = [];
+  conversations.set(props.root, entries.value);
   problem.value = "";
 }
 
@@ -256,7 +371,9 @@ function short(args: Record<string, unknown>): string {
 }
 
 const keyHint = computed(() =>
-  preset.value.key === "no"
+  !current.value
+    ? ""
+    : preset.value.key === "no"
     ? t("No key needed: the model runs on your computer.")
     : hasKey.value
       ? t("Key saved in your system keychain.")
@@ -268,7 +385,10 @@ const keyHint = computed(() =>
   <aside class="chat" :aria-label="$t('Chat with your AI')">
     <header>
       <strong>{{ $t("Chat with your AI") }}</strong>
-      <span class="muted small who">{{ provider.model || $t("no model yet") }}</span>
+      <button class="who" :title="current ? `${current.name} · ${current.provider.model}` : $t('Choose the AI of this collection')" @click="showSettings = true">
+        <span v-if="current" class="conn">{{ current.name }}</span>
+        <span v-else class="muted small">{{ $t("no AI for this collection") }}</span>
+      </button>
       <button class="ghost small" :title="$t('Choose your AI')" @click="showSettings = !showSettings">⚙</button>
       <button class="ghost small" :title="$t('New conversation')" :disabled="!entries.length" @click="clear">⟲</button>
       <button class="close-x" :title="$t('Close')" @click="emit('close')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg></button>
@@ -276,46 +396,70 @@ const keyHint = computed(() =>
 
     <p v-if="!available" class="note">{{ $t("The chat runs in the desktop app.") }}</p>
 
-    <section v-if="showSettings && available" class="settings">
+    <section v-if="showSettings && available && loaded" class="settings">
       <p class="muted small">
-        {{ $t("Pulpo uses the AI you choose: a model on your computer (free) or your own key from any provider. Pulpo itself sends nothing anywhere else.") }}
+        {{ $t("Each collection uses its own AI: a model on your computer (free) or a key from any provider, for example one for each company you work for. Pulpo itself sends nothing anywhere else.") }}
       </p>
       <label>
-        {{ $t("AI") }}
-        <select :value="settings.preset" @change="pickPreset(($event.target as HTMLSelectElement).value)">
-          <option v-for="p in PRESETS" :key="p.id" :value="p.id">
-            {{ p.id === "custom" ? $t("Other (OpenAI-compatible)") : p.key === "no" ? `${p.name} · ${$t("local, free")}` : p.name }}
-          </option>
-        </select>
+        {{ $t("AI of this collection") }}
+        <span class="key-row">
+          <select :value="currentId ?? ''" @change="useConnection(($event.target as HTMLSelectElement).value || null)">
+            <option value="">{{ $t("— choose one —") }}</option>
+            <option v-for="c in connections" :key="c.id" :value="c.id">{{ c.provider.model ? `${c.name} · ${c.provider.model}` : c.name }}</option>
+          </select>
+          <button class="ghost" :title="$t('A new AI connection, e.g. the key of another company')" @click="addConnection">+ {{ $t("New") }}</button>
+        </span>
       </label>
-      <label v-if="settings.preset === 'custom'">
-        {{ $t("Format") }}
-        <select v-model="settings.kind">
-          <option value="openai">{{ $t("OpenAI-compatible") }}</option>
-          <option value="anthropic">Anthropic Messages</option>
-          <option value="ollama">Ollama</option>
-        </select>
-      </label>
-      <label>
-        {{ $t("Address") }}
-        <input v-model="settings.baseUrl" spellcheck="false" placeholder="http://localhost:11434/v1" />
-      </label>
-      <label>
-        {{ $t("Model") }}
-        <input v-model="settings.model" spellcheck="false" :placeholder="$t('The model name, as your provider lists it')" />
-      </label>
-      <template v-if="preset.key !== 'no'">
+      <p v-if="!current" class="muted small">
+        {{ connections.length ? $t("Choose which of your AIs helps with this collection, or add one.") : $t("Add your first AI: + New.") }}
+      </p>
+      <template v-if="current">
         <label>
-          {{ $t("API key") }}
-          <span class="key-row">
-            <input v-model="keyInput" type="password" autocomplete="off" spellcheck="false" :placeholder="hasKey ? '••••••••' : ''" />
-            <button :disabled="!keyInput.trim()" @click="saveKey(keyInput)">{{ $t("Save") }}</button>
-            <button v-if="hasKey" class="ghost" @click="saveKey('')">{{ $t("Remove") }}</button>
-          </span>
+          {{ $t("Name") }}
+          <input v-model="current.name" spellcheck="false" :placeholder="$t('e.g. Claude · Company A')" @input="persist" />
         </label>
+        <label>
+          {{ $t("AI") }}
+          <select :value="current.preset" @change="pickPreset(($event.target as HTMLSelectElement).value)">
+            <option v-for="p in PRESETS" :key="p.id" :value="p.id">
+              {{ p.id === "custom" ? $t("Other (OpenAI-compatible)") : p.key === "no" ? `${p.name} · ${$t("local, free")}` : p.name }}
+            </option>
+          </select>
+        </label>
+        <label v-if="current.preset === 'custom'">
+          {{ $t("Format") }}
+          <select v-model="current.provider.kind" @change="persist">
+            <option value="openai">{{ $t("OpenAI-compatible") }}</option>
+            <option value="anthropic">Anthropic Messages</option>
+            <option value="ollama">Ollama</option>
+          </select>
+        </label>
+        <label>
+          {{ $t("Address") }}
+          <input v-model="current.provider.baseUrl" spellcheck="false" placeholder="http://localhost:11434" @input="persist" />
+        </label>
+        <label>
+          {{ $t("Model") }}
+          <input v-model="current.provider.model" spellcheck="false" :placeholder="$t('The model name, as your provider lists it')" @input="persist" />
+        </label>
+        <template v-if="preset.key !== 'no'">
+          <label>
+            {{ $t("API key") }}
+            <span class="key-row">
+              <input v-model="keyInput" type="password" autocomplete="off" spellcheck="false" :placeholder="hasKey ? '••••••••' : ''" />
+              <button class="ghost" :disabled="!keyInput.trim()" @click="saveKey(keyInput)">{{ $t("Save") }}</button>
+              <button v-if="hasKey" class="ghost" @click="saveKey('')">{{ $t("Remove") }}</button>
+            </span>
+          </label>
+        </template>
+        <p class="muted small">{{ keyHint }}</p>
+        <p class="muted small">{{ $t("Only this computer knows which AI each collection uses: it is not shared through git.") }}</p>
       </template>
-      <p class="muted small">{{ keyHint }}</p>
-      <button class="primary" :disabled="!ready" @click="showSettings = false">{{ $t("Done") }}</button>
+      <span class="settings-actions">
+        <button v-if="current" class="ghost danger-text" :title="$t('Delete this AI connection and its key')" @click="removeConnection">{{ $t("Delete") }}</button>
+        <span class="grow"></span>
+        <button class="primary" :disabled="!ready" @click="showSettings = false">{{ $t("Done") }}</button>
+      </span>
     </section>
 
     <div ref="log" class="log">
@@ -359,7 +503,7 @@ const keyHint = computed(() =>
               <pre>{{ JSON.stringify(call.arguments, null, 2) }}</pre>
               <span class="ask-row">
                 <button class="primary" @click="answer(call.id, true)">{{ $t("Allow") }}</button>
-                <button @click="answer(call.id, false)">{{ $t("Decline") }}</button>
+                <button class="ghost" @click="answer(call.id, false)">{{ $t("Decline") }}</button>
               </span>
             </div>
             <pre v-if="entry.calls?.[call.id]?.open && entry.calls?.[call.id]?.result" class="result">{{ entry.calls![call.id].result }}</pre>
@@ -376,10 +520,10 @@ const keyHint = computed(() =>
         v-model="draft"
         rows="3"
         :disabled="!available || !ready"
-        :placeholder="ready ? $t('Ask your AI (Enter to send, Shift+Enter for a new line)') : $t('Choose your AI first (⚙)')"
+        :placeholder="ready ? $t('Ask your AI (Enter to send, Shift+Enter for a new line)') : current ? $t('Choose your AI first (⚙)') : $t('Choose the AI of this collection first (⚙)')"
         @keydown="onKey"
       />
-      <button v-if="busy" @click="stop">{{ $t("Stop") }}</button>
+      <button v-if="busy" class="ghost" @click="stop">{{ $t("Stop") }}</button>
       <button v-else class="primary" :disabled="!draft.trim() || !ready" @click="send">{{ $t("Send") }}</button>
     </footer>
   </aside>
@@ -408,9 +552,38 @@ header {
 }
 .who {
   flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  border: none;
+  background: none;
+  padding: 2px 4px;
+  border-radius: 6px;
+  text-align: left;
+  cursor: pointer;
+}
+.who:hover {
+  background: var(--surface-2);
+}
+.conn {
+  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+.settings-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.grow {
+  flex: 1;
+}
+.danger-text {
+  color: var(--m-delete);
 }
 .small {
   font-size: 12px;

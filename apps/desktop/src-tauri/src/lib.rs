@@ -297,6 +297,36 @@ fn chat_set_key(provider: pulpo_core::chat::Provider, key: String) -> Result<(),
     }
 }
 
+/// The person's AI connections ("Claude · Company A", "Ollama · personal"…), in their
+/// config folder; keys stay in the keychain.
+#[tauri::command]
+fn chat_connections(
+    app: tauri::AppHandle,
+) -> Result<Vec<pulpo_core::ai_connections::AiConnection>, String> {
+    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    Ok(pulpo_core::ai_connections::load(&dir))
+}
+
+#[tauri::command]
+fn chat_save_connections(
+    app: tauri::AppHandle,
+    connections: Vec<pulpo_core::ai_connections::AiConnection>,
+) -> Result<(), String> {
+    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    pulpo_core::ai_connections::save(&dir, &connections)
+}
+
+/// The AI connection this collection uses (`.pulpo/ai.json`, never in git).
+#[tauri::command]
+fn chat_workspace_connection(root: String) -> Option<String> {
+    pulpo_core::ai_connections::for_workspace(std::path::Path::new(&root))
+}
+
+#[tauri::command]
+fn chat_set_workspace_connection(root: String, id: Option<String>) -> Result<(), String> {
+    pulpo_core::ai_connections::set_for_workspace(std::path::Path::new(&root), id.as_deref())
+}
+
 /// One turn of the user's AI, with the collection tools and what is on screen (`context`).
 #[tauri::command]
 async fn chat_complete(
@@ -1767,6 +1797,10 @@ pub fn run() {
             mcp_command,
             chat_key_status,
             chat_set_key,
+            chat_connections,
+            chat_save_connections,
+            chat_workspace_connection,
+            chat_set_workspace_connection,
             chat_complete,
             chat_tool,
             mqtt_publish,

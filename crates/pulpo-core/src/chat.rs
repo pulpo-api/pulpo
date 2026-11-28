@@ -33,11 +33,18 @@ pub struct Provider {
     pub kind: ProviderKind,
     pub base_url: String,
     pub model: String,
+    /// The named connection whose key this is; without one, the key is shared by every
+    /// connection to the same address (how keys were kept before connections).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_id: Option<String>,
 }
 
 impl Provider {
     /// Where its key lives in the keychain (one per provider address).
     pub fn key_name(&self) -> String {
+        if let Some(id) = self.key_id.as_deref().filter(|id| !id.trim().is_empty()) {
+            return format!("ai-key:conn:{}", id.trim());
+        }
         let kind = match self.kind {
             ProviderKind::Openai => "openai",
             ProviderKind::Anthropic => "anthropic",
@@ -590,6 +597,7 @@ mod tests {
             kind: ProviderKind::Openai,
             base_url: format!("{url}/v1/"),
             model: "llama3".into(),
+            key_id: None,
         };
         let mut history = vec![ChatMessage {
             role: "user".into(),
@@ -644,6 +652,7 @@ mod tests {
             kind: ProviderKind::Anthropic,
             base_url: url,
             model: "claude-opus-5-5".into(),
+            key_id: None,
         };
         let none = complete(&provider, None, "sys", &[], &tools())
             .await
@@ -709,6 +718,7 @@ mod tests {
             kind: ProviderKind::Ollama,
             base_url: format!("{url}/v1"),
             model: "qwen3.5:4b".into(),
+            key_id: None,
         };
         let mut history = vec![ChatMessage {
             role: "user".into(),
@@ -752,6 +762,7 @@ mod tests {
             kind: ProviderKind::Openai,
             base_url: "https://api.mistral.ai/v1/".into(),
             model: "m".into(),
+            key_id: None,
         };
         assert_eq!(p.key_name(), "ai-key:openai:https://api.mistral.ai/v1");
     }
