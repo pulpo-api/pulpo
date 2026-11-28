@@ -56,7 +56,7 @@ const formats: Record<string, string> = {
     <section class="dialog card" role="dialog" :aria-label="$t('Import')">
       <header>
         <h2>{{ $t("Import") }}</h2>
-        <button class="icon" :title="$t('Close')" @click="emit('close')">✕</button>
+        <button class="close-x" :title="$t('Close')" @click="emit('close')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg></button>
       </header>
 
       <p v-if="!available" class="muted">

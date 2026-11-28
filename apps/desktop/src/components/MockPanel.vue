@@ -91,7 +91,7 @@ watch(folder, loadRoutes);
             <code>pulpo mock</code>).
           </p>
         </div>
-        <button class="ghost" :title="$t('Close')" @click="emit('close')">✕</button>
+        <button class="close-x" :title="$t('Close')" @click="emit('close')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg></button>
       </header>
 
       <p v-if="!backend.mockStart" class="note">{{ $t("The mock runs in the desktop app, or with") }} <code>pulpo mock</code>.</p>

@@ -271,7 +271,7 @@ const keyHint = computed(() =>
       <span class="muted small who">{{ provider.model || $t("no model yet") }}</span>
       <button class="ghost small" :title="$t('Choose your AI')" @click="showSettings = !showSettings">⚙</button>
       <button class="ghost small" :title="$t('New conversation')" :disabled="!entries.length" @click="clear">⟲</button>
-      <button class="ghost small" :title="$t('Close')" @click="emit('close')">✕</button>
+      <button class="close-x" :title="$t('Close')" @click="emit('close')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg></button>
     </header>
 
     <p v-if="!available" class="note">{{ $t("The chat runs in the desktop app.") }}</p>

@@ -106,7 +106,7 @@ defineExpose({ save, dirty });
       <div class="actions">
         <button class="ghost" :disabled="!dirty" @click="load">{{ $t("Discard") }}</button>
         <button class="primary" :disabled="!dirty" :title="$t('Ctrl+S')" @click="save">{{ dirty ? $t("Save") : $t("Saved") }}</button>
-        <button class="ghost" :title="$t('Back to the request')" @click="emit('close')">✕</button>
+        <button class="close-x" :title="$t('Back to the request')" @click="emit('close')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg></button>
       </div>
     </header>
 

@@ -326,7 +326,7 @@ onBeforeUnmount(() => {
           <option value="">{{ $t("No environment") }}</option>
           <option v-for="env in environments" :key="env.id" :value="env.id">{{ env.name }}</option>
         </select>
-        <button class="ghost" :title="$t('Close the runner')" @click="emit('close')">✕</button>
+        <button class="close-x" :title="$t('Close the runner')" @click="emit('close')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg></button>
       </div>
     </header>
 

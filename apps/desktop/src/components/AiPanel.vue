@@ -63,7 +63,7 @@ async function copy(id: string, text: string) {
             {{ $t("Pulpo works with the AI you already use: any app that speaks MCP. It can read, run and edit this collection; secret values are never shown to it.") }}
           </p>
         </div>
-        <button class="ghost" :title="$t('Close')" @click="emit('close')">✕</button>
+        <button class="close-x" :title="$t('Close')" @click="emit('close')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg></button>
       </header>
 
       <h3>{{ $t("1. Connect your AI") }}</h3>

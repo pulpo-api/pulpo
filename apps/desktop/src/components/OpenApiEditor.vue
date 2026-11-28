@@ -144,7 +144,7 @@ const methodColor = (m: string) => `var(--m-${m.toLowerCase()}, var(--muted))`;
             {{ errors ? $t(errors === 1 ? "1 error" : "{0} errors", { 0: errors }) : $t("Valid") }}<template v-if="warnings"> {{ $t(warnings === 1 ? "· 1 warning" : "· {0} warnings", { 0: warnings }) }}</template>
           </span>
           <button class="primary" :disabled="!dirty || saving" :title="$t('Ctrl+S')" @click="save">{{ saving ? $t("Saving…") : $t("Save") }}</button>
-          <button class="ghost" :title="$t('Close')" @click="close">✕</button>
+          <button class="close-x" :title="$t('Close')" @click="close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg></button>
         </div>
       </header>
 

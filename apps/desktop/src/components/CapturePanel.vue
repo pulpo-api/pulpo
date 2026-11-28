@@ -137,7 +137,7 @@ function pretty(text: string): string {
             {{ $t("Pulpo stands between your app and its API: point the app to Pulpo's address, use it as always, and save what went through as requests and a flow. No certificates needed.") }}
           </p>
         </div>
-        <button class="ghost" :title="$t('Close')" @click="emit('close')">✕</button>
+        <button class="close-x" :title="$t('Close')" @click="emit('close')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg></button>
       </header>
 
       <p v-if="!backend.captureStart" class="note">{{ $t("Capturing runs in the desktop app, or with") }} <code>pulpo capture</code>.</p>

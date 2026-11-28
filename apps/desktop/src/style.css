@@ -109,3 +109,49 @@ textarea {
   stroke-linecap: round;
   stroke-linejoin: round;
 }
+
+/* Shared by the panels: an outlined button, and the small square ✕ that closes a panel. */
+.ghost {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  border-radius: 8px;
+  padding: 6px 12px;
+  cursor: pointer;
+}
+.ghost:hover:not(:disabled) {
+  border-color: var(--muted);
+}
+.ghost:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+.ghost.small {
+  padding: 3px 8px;
+  font-size: 12.5px;
+}
+.close-x {
+  flex: none;
+  align-self: flex-start;
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+.close-x:hover {
+  color: var(--text);
+  background: var(--surface-2);
+}
+.close-x svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}

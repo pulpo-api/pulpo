@@ -283,7 +283,7 @@ function prettyBody(body: string): string {
         <button class="ghost danger" :class="{ armed: confirmDelete }" @click="remove">
           {{ confirmDelete ? $t("Click again to delete") : $t("Delete") }}
         </button>
-        <button class="ghost" :title="$t('Close')" @click="emit('close')">✕</button>
+        <button class="close-x" :title="$t('Close')" @click="emit('close')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg></button>
       </div>
     </header>
 

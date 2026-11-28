@@ -79,7 +79,7 @@ async function copy() {
           <h2>{{ $t("Code") }}</h2>
           <p class="sub">{{ $t("{0}, with what it inherits from its folders.", { 0: entry.name }) }}</p>
         </div>
-        <button class="ghost" :title="$t('Close')" @click="emit('close')">✕</button>
+        <button class="close-x" :title="$t('Close')" @click="emit('close')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg></button>
       </header>
 
       <div class="tools">

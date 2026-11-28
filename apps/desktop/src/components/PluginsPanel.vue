@@ -56,7 +56,7 @@ const intro = computed(() =>
           <h2>{{ $t("Plugins") }}</h2>
           <p class="muted small">{{ intro }}</p>
         </div>
-        <button class="ghost" :title="$t('Close')" @click="emit('close')">✕</button>
+        <button class="close-x" :title="$t('Close')" @click="emit('close')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg></button>
       </header>
 
       <p v-if="!backend.pluginsList" class="note">{{ $t("Plugins run in the desktop app and with the command line.") }}</p>

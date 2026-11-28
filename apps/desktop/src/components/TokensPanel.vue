@@ -88,7 +88,7 @@ function shortUrl(url: string): string {
             {{ $t("Tokens of") }} <b>{{ environmentName || $t("No environment") }}</b>{{ $t(", kept in the OS keychain on this machine, never in git.") }}
           </p>
         </div>
-        <button class="ghost" :title="$t('Close')" @click="emit('close')">✕</button>
+        <button class="close-x" :title="$t('Close')" @click="emit('close')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg></button>
       </header>
 
       <p v-if="!backend.persistent" class="note">{{ OAUTH_DESKTOP_ONLY }}</p>
