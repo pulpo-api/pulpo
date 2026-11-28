@@ -213,6 +213,7 @@ const inheritedCount = computed(
       </span>
     </p>
 
+    <div class="tabs-row">
     <div class="tabs">
       <button :class="{ on: tab === 'params' }" @click="tab = 'params'">
         {{ $t("Params") }} <span v-if="paramCount" class="count">{{ paramCount }}</span>
@@ -252,7 +253,7 @@ const inheritedCount = computed(
       <button :class="{ on: tab === 'data' }" :title="$t('Data sets to run this request with in a flow')" @click="tab = 'data'">
         {{ $t("Data") }} <span v-if="datasets?.length" class="count">{{ datasets.length }}</span>
       </button>
-      <span class="spacer"></span>
+    </div>
       <button class="cookies-link" :title="$t('Cookies of this environment')" @click="emit('cookies')">{{ $t("Cookies") }}</button>
     </div>
 
@@ -524,13 +525,20 @@ textarea:focus,
   border-radius: 4px;
   background: rgba(217, 130, 43, 0.14);
 }
+.tabs-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0 8px;
+}
 .tabs {
   display: flex;
   align-items: center;
   gap: 4px;
-  margin: 12px 0 8px;
+  flex: 1;
+  min-width: 0;
   overflow-x: auto;
-  scrollbar-width: thin;
+  scrollbar-width: none;
 }
 .tabs > * {
   flex-shrink: 0;
@@ -636,6 +644,8 @@ textarea:focus,
   opacity: 0.8;
 }
 .cookies-link.cookies-link {
+  flex: none;
+  white-space: nowrap;
   border: none;
   background: none;
   color: var(--accent);

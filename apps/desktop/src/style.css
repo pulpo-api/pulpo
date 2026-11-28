@@ -155,3 +155,32 @@ textarea {
   stroke-width: 1.8;
   stroke-linecap: round;
 }
+
+/* Defaults for the panels. :where() keeps them at zero weight, so any component style wins. */
+:where(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"]), textarea, select) {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  padding: 6px 10px;
+}
+:where(input, textarea, select):focus-visible {
+  outline: none;
+  border-color: var(--accent);
+}
+:where(input, textarea)::placeholder {
+  color: var(--muted);
+}
+.primary {
+  border: 0;
+  border-radius: 8px;
+  padding: 7px 14px;
+  background: var(--accent);
+  color: #fff;
+  font-weight: 600;
+  cursor: pointer;
+}
+.primary:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
