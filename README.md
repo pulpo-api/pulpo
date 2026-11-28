@@ -566,6 +566,16 @@ Cursor, VS Code (Copilot), Windsurf, Gemini CLI, Codex and any other MCP client 
 
 Secret values never reach the AI: they are replaced by `••••` in everything a tool returns, and requests keep `{{variables}}`. Environments named like production (`prod`, `prd`, `production`, `live`) are refused unless the AI passes `confirmProduction`, which it should only do after you say yes.
 
+## Capture what an app sends
+
+⏺ in the sidebar puts Pulpo between an app and its API, with no certificates: choose the real API (`https://api.example.com`, suggested from the environment), press *Start* and point the app's base URL to `http://localhost:8899` instead. Pulpo forwards every call and lists it live (method, path, status, time, headers and bodies). Tick the calls you want and *Save as requests and a flow*: as with a HAR, tokens and ids a response gave and a later call sent back become `{{variables}}` the earlier step saves.
+
+- **Front ends on your machine** work against a remote API: *Open CORS* answers preflights and adds the CORS headers.
+- **A phone on your Wi-Fi** can use it too with *Also for devices on my network* (off by default: it opens the port to that network).
+- **In a terminal:** `pulpo capture --target https://api.example.com --har session.har --name Checkout` prints each call, keeps a HAR and, on Ctrl+C, saves the requests and the flow.
+
+Scripts, styles and images are hidden from the list, and browser headers (`User-Agent`, `Sec-*`, `Origin`, `Cookie`…) are not kept. Captured `Authorization` headers can hold live tokens: check the requests before you commit them.
+
 ## History
 
 🕘 in the sidebar (or Ctrl+P → *History*) lists everything you sent from the workspace, newest first, by day: time, status, method, request, data set, environment, duration and tests. Search by name, URL, status (`404`) or environment, and open the request again with a click. `pulpo history [words] [-n 50]` shows the same in a terminal.

@@ -107,6 +107,11 @@ COMMANDS:
     flow from-har <FILE.har> --name NAME [--folder ID] [-w DIR]
                A HAR capture's API calls become a folder and a flow; values a
                response gave and a later request sent back become variables.
+    capture --target URL [--port 8899] [--har FILE] [--name NAME] [-w DIR] [--no-cors] [--lan]
+               Stand between an app and its API: point the app to
+               http://localhost:8899, Pulpo forwards to URL and prints every call.
+               --har keeps them in a HAR file; --name saves them as requests and
+               a flow when you press Ctrl+C. CORS is opened for local front ends.
     history [QUERY] [-w DIR] [-n N] [--clear]
                What the app sent, newest first (.pulpo/history.jsonl, local):
                time, status, method, request and environment.
@@ -180,6 +185,7 @@ fn main() -> ExitCode {
         Some("mcp") => run_mcp(&args[1..]),
         Some("flow") => run_flow_command(&args[1..]),
         Some("history") => run_history(&args[1..]),
+        Some("capture") => run_capture(&args[1..]),
         Some("scan") => run_scan(&args[1..]),
         Some("lint") => run_lint(&args[1..]),
         Some("mock") => run_mock(&args[1..]),
@@ -191,6 +197,112 @@ fn main() -> ExitCode {
         Some("auth") => run_auth(&args[1..]),
         Some(other) => usage_error(&format!("unknown command: {other}")),
     }
+}
+
+fn run_capture(args: &[String]) -> ExitCode {
+    use pulpo_core::capture::{self, CaptureOptions, Captured};
+    const USAGE: &str = "capture: expected --target URL [--port N] [--har FILE] [--name NAME] [-w DIR] [--no-cors] [--lan]";
+    let mut options = CaptureOptions {
+        target: String::new(),
+        port: 8899,
+        cors: true,
+        lan: false,
+    };
+    let (mut har, mut name, mut dir) = (None::<PathBuf>, None::<String>, PathBuf::from("."));
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "--target" | "-t" => match rest.next() {
+                Some(t) => options.target = t.clone(),
+                None => return usage_error(USAGE),
+            },
+            "--port" | "-p" => match rest.next().and_then(|p| p.parse().ok()) {
+                Some(p) => options.port = p,
+                None => return usage_error("capture: --port needs a number"),
+            },
+            "--har" => match rest.next() {
+                Some(f) => har = Some(PathBuf::from(f)),
+                None => return usage_error(USAGE),
+            },
+            "--name" => match rest.next() {
+                Some(n) => name = Some(n.clone()),
+                None => return usage_error(USAGE),
+            },
+            "-w" | "--workspace" => match rest.next() {
+                Some(d) => dir = PathBuf::from(d),
+                None => return usage_error(USAGE),
+            },
+            "--no-cors" => options.cors = false,
+            "--lan" => options.lan = true,
+            _ => return usage_error(USAGE),
+        }
+    }
+    if options.target.is_empty() {
+        return usage_error(USAGE);
+    }
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(r) => r,
+        Err(e) => return fail(format!("could not start the runtime: {e}")),
+    };
+    let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Captured>::new()));
+    let kept = calls.clone();
+    let har_file = har.clone();
+    let result = runtime.block_on(async {
+        let capture = capture::start(&options, move |call| {
+            let outcome = match (&call.error, call.status) {
+                (Some(e), _) => format!("✗ {e}"),
+                (None, s) => s.to_string(),
+            };
+            println!(
+                "{:>4} {:<7} {}  {} ms",
+                outcome, call.method, call.url, call.duration_ms
+            );
+            if let Ok(mut list) = kept.lock() {
+                list.push(call);
+                // The HAR is rewritten after every call: Ctrl+C never loses one.
+                if let Some(file) = &har_file {
+                    let _ = std::fs::write(file, capture::to_har(&list).to_string());
+                }
+            }
+        })
+        .await?;
+        println!(
+            "Capturing {} through http://localhost:{}  (point your app there; Ctrl+C stops)",
+            options.target,
+            capture.address.port()
+        );
+        let _ = tokio::signal::ctrl_c().await;
+        drop(capture);
+        Ok::<(), String>(())
+    });
+    if let Err(e) = result {
+        return fail(e);
+    }
+    let list = calls.lock().map(|l| l.clone()).unwrap_or_default();
+    println!("\n{} calls captured.", list.len());
+    if let Some(file) = har {
+        println!("HAR saved in {}", file.display());
+    }
+    if let Some(name) = name {
+        if list.is_empty() {
+            return ExitCode::SUCCESS;
+        }
+        let text = capture::to_har(&list).to_string();
+        return match pulpo_core::har_flow::flow_from_har(&dir, &text, &name, "") {
+            Ok(made) => {
+                println!(
+                    "Flow {} ({}): {} requests in folder {}",
+                    made.flow.name, made.flow.id, made.requests, made.folder_id
+                );
+                ExitCode::SUCCESS
+            }
+            Err(e) => fail(e),
+        };
+    }
+    ExitCode::SUCCESS
 }
 
 fn run_history(args: &[String]) -> ExitCode {

@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;
 
+pub mod capture;
 pub mod certificates;
 pub mod chain;
 pub mod chat;

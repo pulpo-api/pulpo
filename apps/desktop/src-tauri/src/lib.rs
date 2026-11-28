@@ -1358,6 +1358,69 @@ fn history_clear(root: String) -> Result<(), String> {
     pulpo_core::history::clear(Path::new(&root)).map_err(|e| e.to_string())
 }
 
+/// The running capture proxy, if any.
+#[derive(Default)]
+struct Captures(std::sync::Mutex<Option<pulpo_core::capture::Capture>>);
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CaptureState {
+    /// What the app should point to: this machine, and the network address with `lan`.
+    urls: Vec<String>,
+}
+
+/// This machine's address on the local network (no packet is sent).
+fn lan_ip() -> Option<std::net::IpAddr> {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("8.8.8.8:80").ok()?;
+    Some(socket.local_addr().ok()?.ip())
+}
+
+/// Starts the capture proxy (stopping one already running); calls arrive as `capture-call`.
+#[tauri::command]
+async fn capture_start(
+    app: tauri::AppHandle,
+    captures: tauri::State<'_, Captures>,
+    options: pulpo_core::capture::CaptureOptions,
+) -> Result<CaptureState, String> {
+    if let Some(mut old) = captures.0.lock().map_err(|e| e.to_string())?.take() {
+        old.stop();
+    }
+    let lan = options.lan;
+    let capture = pulpo_core::capture::start(&options, move |call| {
+        let _ = app.emit("capture-call", call);
+    })
+    .await?;
+    let port = capture.address.port();
+    let mut urls = vec![format!("http://localhost:{port}")];
+    if lan {
+        if let Some(ip) = lan_ip() {
+            urls.push(format!("http://{ip}:{port}"));
+        }
+    }
+    *captures.0.lock().map_err(|e| e.to_string())? = Some(capture);
+    Ok(CaptureState { urls })
+}
+
+#[tauri::command]
+fn capture_stop(captures: tauri::State<'_, Captures>) -> Result<(), String> {
+    if let Some(mut capture) = captures.0.lock().map_err(|e| e.to_string())?.take() {
+        capture.stop();
+    }
+    Ok(())
+}
+
+/// Saves captured calls as a folder of requests and a flow (as a HAR would be).
+#[tauri::command]
+fn capture_save(
+    root: String,
+    calls: Vec<pulpo_core::capture::Captured>,
+    name: String,
+) -> Result<pulpo_core::har_flow::HarFlow, String> {
+    let har = pulpo_core::capture::to_har(&calls).to_string();
+    pulpo_core::har_flow::flow_from_har(Path::new(&root), &har, &name, "")
+}
+
 /// The pulpo:// link to a request.
 #[tauri::command]
 async fn request_link(root: String, request_id: String) -> Result<String, String> {
@@ -1557,6 +1620,7 @@ pub fn run() {
         .manage(Mocks::default())
         .manage(LiveBridge::default())
         .manage(LastFlowRun::default())
+        .manage(Captures::default())
         .manage(StartupLinks(std::sync::Mutex::new(links_in(
             std::env::args().skip(1),
         ))))
@@ -1683,6 +1747,9 @@ pub fn run() {
             history_add,
             history_list,
             history_clear,
+            capture_start,
+            capture_stop,
+            capture_save,
             scan_contracts,
             open_link,
             openapi_check,

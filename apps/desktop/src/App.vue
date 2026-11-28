@@ -22,6 +22,7 @@ import MockPanel from "./components/MockPanel.vue";
 import AiPanel from "./components/AiPanel.vue";
 import ChatPanel from "./components/ChatPanel.vue";
 import HistoryPanel from "./components/HistoryPanel.vue";
+import CapturePanel from "./components/CapturePanel.vue";
 import OpenApiEditor from "./components/OpenApiEditor.vue";
 import CommandPalette, { type PaletteItem } from "./components/CommandPalette.vue";
 import { AUTHOR, AUTHOR_URL, ISSUES_URL, REPO_URL } from "./about";
@@ -49,6 +50,7 @@ import {
   type Flow,
   type RunOptions,
   type HistoryEntry as SentEntry,
+  type HarFlow,
 } from "./workspace";
 
 interface Result {
@@ -180,6 +182,7 @@ const paletteItems = computed<PaletteItem[]>(() => {
     action("ai", "Your AI", () => (showAi.value = true));
     action("chat", "Chat with your AI", () => (showChat.value = true));
     action("history", "History", () => (showHistory.value = true));
+    action("capture", "Capture traffic", () => (showCapture.value = true));
     action("open", "Open another folder", () => void openFolder());
   }
   const toggleTheme = () => (theme.value = theme.value === "dark" ? "light" : "dark");
@@ -1120,6 +1123,25 @@ function remember(id: string, result: Result) {
   historyPick[id] = 0;
 }
 
+// ---- capturing traffic (B9.4): a proxy between an app and its API
+const showCapture = ref(false);
+/** The active environment's http(s) values, resolved and without secrets, to pick the API from. */
+const captureTargets = computed(() => {
+  const out = new Set<string>();
+  for (const value of Object.values(previewVars.value)) {
+    const resolved = resolveText(value, previewVars.value, new Set(), true);
+    const match = /^https?:\/\/[^\s/]+/i.exec(resolved);
+    if (match && !resolved.includes("{{")) out.add(match[0]);
+  }
+  return [...out];
+});
+async function afterCapture(made: HarFlow) {
+  showCapture.value = false;
+  await afterContracts();
+  openFlow(made.flow.id);
+  flash(t("Flow “{0}”: {1} requests, {2} values chained", { 0: made.flow.name, 1: made.requests, 2: made.links.length }));
+}
+
 // ---- the global history (B9.2): local, without bodies unless the person keeps them
 const HISTORY_SETTINGS = "pulpo.history";
 const showHistory = ref(false);
@@ -1288,6 +1310,7 @@ onBeforeUnmount(() => {
       @ai="showAi = true"
       @chat="showChat = !showChat"
       @history="showHistory = true"
+      @capture="showCapture = true"
       :flows="flows"
       :open-flow-id="flowView"
       @open-flow="openFlow"
@@ -1644,6 +1667,13 @@ onBeforeUnmount(() => {
 
     <MockPanel v-if="showMock && workspace" :workspace="workspace" @close="showMock = false" />
     <AiPanel v-if="showAi && workspace" v-model:live="aiLive" :workspace="workspace" @close="showAi = false" />
+    <CapturePanel
+      v-if="showCapture && workspace"
+      :root="workspace.root"
+      :suggestions="captureTargets"
+      @close="showCapture = false"
+      @saved="afterCapture"
+    />
     <HistoryPanel
       v-if="showHistory && workspace"
       v-model:settings="historySettings"

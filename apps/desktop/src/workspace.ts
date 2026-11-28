@@ -742,6 +742,28 @@ export interface HistoryEntry {
   responseBody?: string;
 }
 
+/** One call that went through the capture proxy. */
+export interface CapturedCall {
+  id: number;
+  at: string;
+  method: string;
+  url: string;
+  headers: [string, string][];
+  body: string;
+  status: number;
+  responseHeaders: [string, string][];
+  responseBody: string;
+  durationMs: number;
+  error?: string;
+}
+
+export interface CaptureOptions {
+  target: string;
+  port: number;
+  cors: boolean;
+  lan: boolean;
+}
+
 /** What "new flow from a HAR" made. */
 export interface HarFlow {
   flow: Flow;
@@ -1030,6 +1052,11 @@ export interface WorkspaceBackend {
   historyAdd?(root: string, entry: HistoryEntry): Promise<void>;
   historyList?(root: string, query: string, limit: number): Promise<HistoryEntry[]>;
   historyClear?(root: string): Promise<void>;
+  /** Desktop only: the capture proxy between an app and its API. */
+  captureStart?(options: CaptureOptions): Promise<{ urls: string[] }>;
+  captureStop?(): Promise<void>;
+  onCaptureCall?(handler: (call: CapturedCall) => void): Promise<() => void>;
+  captureSave?(root: string, calls: CapturedCall[], name: string): Promise<HarFlow>;
   /** Desktop only: picks a .har file. */
   pickHarFile?(): Promise<string | null>;
   /** A new folder with a HAR's API calls and a flow chaining them. */
@@ -1282,6 +1309,13 @@ const tauriBackend: WorkspaceBackend = {
   historyAdd: (root, entry) => invoke<void>("history_add", { root, entry }),
   historyList: (root, query, limit) => invoke<HistoryEntry[]>("history_list", { root, query, limit }),
   historyClear: (root) => invoke<void>("history_clear", { root }),
+  captureStart: (options) => invoke<{ urls: string[] }>("capture_start", { options }),
+  captureStop: () => invoke<void>("capture_stop"),
+  async onCaptureCall(handler) {
+    const { listen } = await import("@tauri-apps/api/event");
+    return listen<CapturedCall>("capture-call", (event) => handler(event.payload));
+  },
+  captureSave: (root, calls, name) => invoke<HarFlow>("capture_save", { root, calls, name }),
   async pickHarFile() {
     const { open } = await import("@tauri-apps/plugin-dialog");
     const picked = await open({
