@@ -58,6 +58,10 @@ async fn send_http(
 
 /// Runs a request with its folder and own scripts. `entry` may contain unsaved edits.
 /// The runner passes `options` (iteration, data row, retries, snapshots).
+///
+/// On a thread of its own: scripts run synchronously (up to their time limit, plus the
+/// `pm.sendRequest` calls they wait for) and would otherwise hold one of the threads every
+/// other command of the app shares.
 #[tauri::command]
 async fn run_request(
     root: String,
@@ -65,14 +69,29 @@ async fn run_request(
     environment_id: Option<String>,
     options: Option<RunOptions>,
 ) -> RunReport {
-    run::run_entry_with(
-        Path::new(&root),
-        &entry,
-        environment_id.as_deref(),
-        &Keychain,
-        &options.unwrap_or_default(),
-    )
+    let (id, name) = (entry.id.clone(), entry.name.clone());
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())?;
+        Ok::<_, String>(runtime.block_on(run::run_entry_with(
+            Path::new(&root),
+            &entry,
+            environment_id.as_deref(),
+            &Keychain,
+            &options.unwrap_or_default(),
+        )))
+    })
     .await
+    .map_err(|e| e.to_string())
+    .and_then(|r| r);
+    outcome.unwrap_or_else(|e| RunReport {
+        id,
+        name,
+        error: Some(SendError::Other(e)),
+        ..Default::default()
+    })
 }
 
 /// Rows of a CSV or JSON data file; a relative path is inside the workspace.
