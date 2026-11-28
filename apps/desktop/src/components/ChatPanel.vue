@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, reactive, ref, watch } from "vue";
 import { t } from "../i18n";
+import { blocks } from "../markdown";
+import MdSpans from "./MdSpans.vue";
 import { backend, type AiProvider, type ChatMessage, type ChatToolCall } from "../workspace";
 
 const props = defineProps<{
@@ -248,14 +250,6 @@ function onKey(event: KeyboardEvent) {
   }
 }
 
-/** Text with ``` code blocks kept apart, so they show as code. */
-function parts(text: string): { code: boolean; text: string }[] {
-  return text
-    .split(/```[\w-]*\n?/)
-    .map((piece, i) => ({ code: i % 2 === 1, text: i % 2 === 1 ? piece.replace(/\n$/, "") : piece.trim() }))
-    .filter((p) => p.text);
-}
-
 function short(args: Record<string, unknown>): string {
   const text = JSON.stringify(args ?? {});
   return text.length > 120 ? `${text.slice(0, 120)}…` : text;
@@ -339,9 +333,14 @@ const keyHint = computed(() =>
         <div v-if="entry.message.role === 'user'" class="msg user">{{ entry.message.content }}</div>
         <template v-else-if="entry.message.role === 'assistant'">
           <div v-if="entry.message.content" class="msg ai">
-            <template v-for="(p, j) in parts(entry.message.content)" :key="j">
-              <pre v-if="p.code">{{ p.text }}</pre>
-              <p v-else>{{ p.text }}</p>
+            <template v-for="(b, j) in blocks(entry.message.content)" :key="j">
+              <pre v-if="b.kind === 'code'">{{ b.text }}</pre>
+              <h4 v-else-if="b.kind === 'heading'"><MdSpans :spans="b.spans" /></h4>
+              <blockquote v-else-if="b.kind === 'quote'"><MdSpans :spans="b.spans" /></blockquote>
+              <component :is="b.ordered ? 'ol' : 'ul'" v-else-if="b.kind === 'list'">
+                <li v-for="(item, k) in b.items" :key="k"><MdSpans :spans="item" /></li>
+              </component>
+              <p v-else><MdSpans :spans="b.spans" /></p>
             </template>
           </div>
           <div v-for="call in entry.message.toolCalls ?? []" :key="call.id" class="call" :class="entry.calls?.[call.id]?.state">
@@ -471,6 +470,30 @@ header {
 }
 .msg p:last-child {
   margin: 0;
+}
+.msg.ai {
+  white-space: normal;
+}
+.msg.ai p {
+  white-space: pre-wrap;
+}
+.msg h4 {
+  margin: 4px 0 6px;
+  font-size: 13px;
+}
+.msg ul,
+.msg ol {
+  margin: 0 0 6px;
+  padding-left: 20px;
+}
+.msg li {
+  margin: 2px 0;
+}
+.msg blockquote {
+  margin: 0 0 6px;
+  padding-left: 8px;
+  border-left: 3px solid var(--border);
+  color: var(--muted);
 }
 .msg.user {
   align-self: flex-end;
