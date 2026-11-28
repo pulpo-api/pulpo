@@ -533,12 +533,11 @@ textarea:focus,
 }
 .tabs {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   flex: 1;
   min-width: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
 }
 .tabs > * {
   flex-shrink: 0;
@@ -547,7 +546,7 @@ textarea:focus,
 .tabs button {
   border: 0;
   background: transparent;
-  padding: 6px 10px;
+  padding: 6px 9px;
   border-radius: 6px;
   color: var(--muted);
   cursor: pointer;
