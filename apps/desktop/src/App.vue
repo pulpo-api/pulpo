@@ -1129,9 +1129,11 @@ const showCapture = ref(false);
 const captureTargets = computed(() => {
   const out = new Set<string>();
   for (const value of Object.values(previewVars.value)) {
-    const resolved = resolveText(value, previewVars.value, new Set(), true);
+    const missing = new Set<string>();
+    const resolved = resolveText(value, previewVars.value, missing, true);
     const match = /^https?:\/\/[^\s/]+/i.exec(resolved);
-    if (match && !resolved.includes("{{")) out.add(match[0]);
+    // Not when a variable is missing or empty (`https://cognito-idp..amazonaws.com`).
+    if (match && !missing.size && !resolved.includes("{{") && !match[0].includes("..")) out.add(match[0]);
   }
   return [...out];
 });

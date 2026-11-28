@@ -443,11 +443,12 @@ kbd {
 }
 .ws {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
 }
 .ws-name {
-  flex: 1;
+  flex: 1 1 100%;
   min-width: 0;
   border: 0;
   background: transparent;

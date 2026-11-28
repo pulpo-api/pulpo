@@ -694,7 +694,7 @@ export interface FlowStepEvent {
 
 /** The user's own AI for the chat: where it is and which model. */
 export interface AiProvider {
-  kind: "openai" | "anthropic";
+  kind: "openai" | "anthropic" | "ollama";
   baseUrl: string;
   model: string;
 }

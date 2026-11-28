@@ -26,7 +26,7 @@ interface Preset {
 
 /** Any AI the person already has: their own key, or a model on their machine. */
 const PRESETS: Preset[] = [
-  { id: "ollama", name: "Ollama", kind: "openai", baseUrl: "http://localhost:11434/v1", model: "", key: "no" },
+  { id: "ollama", name: "Ollama", kind: "ollama", baseUrl: "http://localhost:11434", model: "", key: "no" },
   { id: "lmstudio", name: "LM Studio", kind: "openai", baseUrl: "http://localhost:1234/v1", model: "", key: "no" },
   { id: "anthropic", name: "Anthropic (Claude)", kind: "anthropic", baseUrl: "https://api.anthropic.com", model: "claude-opus-5-5", key: "yes" },
   { id: "openai", name: "OpenAI", kind: "openai", baseUrl: "https://api.openai.com/v1", model: "", key: "yes" },
@@ -76,6 +76,12 @@ watch(settings, () => {
     /* kept for this session */
   }
 });
+
+// Ollama used to go through its OpenAI-compatible address, whose small context cut answers.
+if (settings.preset === "ollama" && settings.kind === "openai") {
+  settings.kind = "ollama";
+  settings.baseUrl = settings.baseUrl.replace(/\/v1\/?$/, "");
+}
 
 const preset = computed(() => PRESETS.find((p) => p.id === settings.preset) ?? PRESETS[PRESETS.length - 1]);
 const provider = computed<AiProvider>(() => ({ kind: settings.kind, baseUrl: settings.baseUrl.trim(), model: settings.model.trim() }));
@@ -293,6 +299,7 @@ const keyHint = computed(() =>
         <select v-model="settings.kind">
           <option value="openai">{{ $t("OpenAI-compatible") }}</option>
           <option value="anthropic">Anthropic Messages</option>
+          <option value="ollama">Ollama</option>
         </select>
       </label>
       <label>

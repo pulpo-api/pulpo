@@ -18,7 +18,13 @@ pub enum ProviderKind {
     Openai,
     /// `POST {base}/v1/messages`.
     Anthropic,
+    /// Ollama's own `POST {base}/api/chat`: unlike its OpenAI-compatible endpoint, it takes
+    /// a context size, and the tools alone need more than its default.
+    Ollama,
 }
+
+/// Context Pulpo asks Ollama for: the tools take about 3,500 tokens before any chat.
+const OLLAMA_CONTEXT: u32 = 16_384;
 
 /// The AI the person chose: where it is and which model.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,6 +41,7 @@ impl Provider {
         let kind = match self.kind {
             ProviderKind::Openai => "openai",
             ProviderKind::Anthropic => "anthropic",
+            ProviderKind::Ollama => "ollama",
         };
         format!(
             "ai-key:{kind}:{}",
@@ -207,7 +214,11 @@ fn openai_reply(body: &Value) -> Result<ChatMessage, String> {
         .and_then(|r| r.as_str())
         == Some("length")
     {
-        content.push_str("\n\n(The answer was cut: it reached the model's length limit.)");
+        content.push_str(if content.trim().is_empty() {
+            "(The model ran out of room before answering: its context window is too small for Pulpo's tools. With Ollama, choose the Ollama preset, which asks for a bigger one.)"
+        } else {
+            "\n\n(The answer was cut: it reached the model's length limit.)"
+        });
     }
     Ok(ChatMessage {
         role: "assistant".into(),
@@ -328,6 +339,105 @@ fn anthropic_reply(body: &Value) -> Result<ChatMessage, String> {
     })
 }
 
+fn ollama_body(
+    provider: &Provider,
+    system: &str,
+    messages: &[ChatMessage],
+    tools: &Value,
+) -> Value {
+    let mut wire = vec![json!({ "role": "system", "content": system })];
+    // Ollama's tool results name the tool, not a call id.
+    let mut names = std::collections::HashMap::new();
+    for m in messages {
+        wire.push(match m.role.as_str() {
+            "assistant" => {
+                let mut msg = json!({ "role": "assistant", "content": m.content });
+                if !m.tool_calls.is_empty() {
+                    for c in &m.tool_calls {
+                        names.insert(c.id.clone(), c.name.clone());
+                    }
+                    msg["tool_calls"] = m
+                        .tool_calls
+                        .iter()
+                        .map(|c| json!({ "function": { "name": c.name, "arguments": c.arguments } }))
+                        .collect();
+                }
+                msg
+            }
+            "tool" => {
+                let id = m.tool_call_id.clone().unwrap_or_default();
+                json!({ "role": "tool", "content": m.content, "tool_name": names.get(&id).cloned().unwrap_or_default() })
+            }
+            _ => json!({ "role": "user", "content": m.content }),
+        });
+    }
+    let tools: Vec<Value> = tools
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .map(|t| {
+                    json!({ "type": "function", "function": {
+                        "name": t["name"], "description": t["description"], "parameters": t["inputSchema"] } })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    json!({
+        "model": provider.model,
+        "messages": wire,
+        "tools": tools,
+        "stream": false,
+        "options": { "num_ctx": OLLAMA_CONTEXT },
+    })
+}
+
+fn ollama_reply(body: &Value) -> Result<ChatMessage, String> {
+    let message = body.get("message").ok_or("Ollama sent no message")?;
+    let tool_calls = message
+        .get("tool_calls")
+        .and_then(|c| c.as_array())
+        .map(|list| {
+            list.iter()
+                .enumerate()
+                .map(|(i, c)| ToolCall {
+                    id: c
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("call_{i}")),
+                    name: c
+                        .pointer("/function/name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    arguments: match c.pointer("/function/arguments") {
+                        Some(Value::String(s)) => {
+                            serde_json::from_str(s).unwrap_or_else(|_| json!({}))
+                        }
+                        Some(v @ Value::Object(_)) => v.clone(),
+                        _ => json!({}),
+                    },
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut content = message
+        .get("content")
+        .and_then(|c| c.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if body.get("done_reason").and_then(|r| r.as_str()) == Some("length") {
+        content.push_str("\n\n(The answer was cut: the model reached its length limit.)");
+    }
+    Ok(ChatMessage {
+        role: "assistant".into(),
+        content,
+        tool_calls,
+        ..Default::default()
+    })
+}
+
 /// One turn of the AI: its answer, which may ask for tool calls.
 pub async fn complete(
     provider: &Provider,
@@ -343,6 +453,27 @@ pub async fn complete(
     let client = client()?;
     let key = key.map(str::trim).filter(|k| !k.is_empty());
     match provider.kind {
+        ProviderKind::Ollama => {
+            // An address copied from the OpenAI-compatible setup (`…/v1`) works too.
+            let base = base.trim_end_matches("/v1");
+            let mut request = client
+                .post(format!("{base}/api/chat"))
+                .header("content-type", "application/json")
+                .body(ollama_body(provider, system, messages, tools).to_string());
+            if let Some(key) = key {
+                request = request.bearer_auth(key);
+            }
+            let response = request.send().await.map_err(|e| {
+                format!("could not reach Ollama at {base}: {e}. Is it running (ollama serve)?")
+            })?;
+            if !response.status().is_success() {
+                return Err(failure(response).await);
+            }
+            let body: Value =
+                serde_json::from_str(&response.text().await.map_err(|e| e.to_string())?)
+                    .map_err(|e| e.to_string())?;
+            ollama_reply(&body)
+        }
         ProviderKind::Openai => {
             let mut request = client
                 .post(format!("{base}/chat/completions"))
@@ -562,6 +693,57 @@ mod tests {
         assert_eq!(sent[2]["content"][0]["type"], "tool_result");
         assert_eq!(sent[2]["content"][0]["is_error"], true);
         assert_eq!(sent[2]["content"][1]["text"], "and now?");
+    }
+
+    #[tokio::test]
+    async fn speaks_ollamas_own_format_with_a_bigger_context() {
+        let (url, seen) = fake_ai(vec![
+            json!({ "message": { "role": "assistant", "content": "", "tool_calls": [
+                { "function": { "name": "get_request", "arguments": { "id": "01-a" } } }
+            ] }, "done": true, "done_reason": "stop" }),
+            json!({ "message": { "role": "assistant", "content": "It logs in.", "thinking": "..." }, "done": true, "done_reason": "stop" }),
+        ])
+        .await;
+        // The address of the OpenAI-compatible setup works too.
+        let provider = Provider {
+            kind: ProviderKind::Ollama,
+            base_url: format!("{url}/v1"),
+            model: "qwen3.5:4b".into(),
+        };
+        let mut history = vec![ChatMessage {
+            role: "user".into(),
+            content: "what does 01-a do?".into(),
+            ..Default::default()
+        }];
+        let first = complete(&provider, None, "sys", &history, &tools())
+            .await
+            .unwrap();
+        assert_eq!(first.tool_calls[0].name, "get_request");
+        assert_eq!(first.tool_calls[0].arguments["id"], "01-a");
+        let id = first.tool_calls[0].id.clone();
+        history.push(first);
+        history.push(ChatMessage {
+            role: "tool".into(),
+            content: "POST /login".into(),
+            tool_call_id: Some(id),
+            ..Default::default()
+        });
+        let second = complete(&provider, None, "sys", &history, &tools())
+            .await
+            .unwrap();
+        assert_eq!(second.content, "It logs in.");
+
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen[0].0, "/api/chat");
+        assert_eq!(seen[0].1["options"]["num_ctx"], OLLAMA_CONTEXT);
+        assert_eq!(seen[0].1["stream"], false);
+        let sent = &seen[1].1["messages"];
+        assert_eq!(
+            sent[2]["tool_calls"][0]["function"]["arguments"]["id"], "01-a",
+            "arguments as an object"
+        );
+        assert_eq!(sent[3]["role"], "tool");
+        assert_eq!(sent[3]["tool_name"], "get_request");
     }
 
     #[test]
