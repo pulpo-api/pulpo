@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch, watchEffect, type ComputedRef } from "vue";
 import { varContext } from "./varContext";
 import Sidebar from "./components/Sidebar.vue";
+import MenuButton from "./components/MenuButton.vue";
 import ActivityBar, { type SideView, type Tool } from "./components/ActivityBar.vue";
 import EnvironmentsSide from "./components/EnvironmentsSide.vue";
 import HistorySide from "./components/HistorySide.vue";
@@ -1445,6 +1446,7 @@ onBeforeUnmount(() => {
 
     <main v-if="workspace && selected && editingFolder === null && runnerFolder === null && flowView === null">
       <nav class="tabbar">
+        <div class="tabs-scroll">
         <button
           v-for="tab in tabs"
           :key="tab.id"
@@ -1463,18 +1465,41 @@ onBeforeUnmount(() => {
           <span v-if="dirty.has(tab.id)" class="dirty" :title="$t('Unsaved changes')"></span>
           <span class="close" :title="$t('Close (Ctrl+W)')" @click.stop="closeTab(tab.id)">✕</span>
         </button>
-        <span class="spacer"></span>
-        <select
-          class="lang"
-          :value="locale"
-          :title="$t('Language')"
-          :aria-label="$t('Language')"
-          @change="setLocale(($event.target as HTMLSelectElement).value as Locale)"
-        >
-          <option v-for="l in LOCALES" :key="l.code" :value="l.code">{{ l.name }}</option>
-        </select>
-        <button class="ghost small" :title="$t('Keyboard shortcuts (Ctrl+/)')" @click="showShortcuts = true">⌨</button>
-        <button class="ghost small" :title="$t('About Pulpo')" @click="showAbout = true">ⓘ</button>
+        </div>
+        <div class="bar-right">
+          <label class="env-pill" :title="$t('Environment used to resolve variables')">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18M3 12h18M12 3c3.2 3 3.2 15 0 18M12 3c-3.2 3-3.2 15 0 18" /></svg>
+            <select v-model="activeEnvId" :aria-label="$t('Environment used to resolve variables')">
+              <option value="">{{ $t("No environment") }}</option>
+              <option v-for="env in environments" :key="env.id" :value="env.id">{{ env.name }}</option>
+            </select>
+          </label>
+          <button class="icon-btn" :title="$t('Manage environments')" @click="showEnvironments = true">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12s3.5-6.5 9.5-6.5s9.5 6.5 9.5 6.5s-3.5 6.5-9.5 6.5S2.5 12 2.5 12zM12 9.2a2.8 2.8 0 1 0 0 5.6a2.8 2.8 0 1 0 0-5.6" /></svg>
+          </button>
+          <MenuButton :title="$t('Settings')">
+            <template #button>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3a1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5a1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8a1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1a1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5a1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" /></svg>
+            </template>
+            <template #default="{ close }">
+              <label class="menu-row">
+                {{ $t("Language") }}
+                <select :value="locale" @change="setLocale(($event.target as HTMLSelectElement).value as Locale)">
+                  <option v-for="l in LOCALES" :key="l.code" :value="l.code">{{ l.name }}</option>
+                </select>
+              </label>
+              <button class="menu-item" @click="theme = theme === 'dark' ? 'light' : 'dark'">
+                <span>{{ theme === "dark" ? "☀" : "☾" }}</span>
+                {{ $t(theme === "dark" ? "Switch to light theme" : "Switch to dark theme") }}
+              </button>
+              <span class="menu-sep"></span>
+              <button class="menu-item" @click="close(); showShortcuts = true">
+                <span>⌨</span> {{ $t("Keyboard shortcuts") }} <kbd>Ctrl+/</kbd>
+              </button>
+              <button class="menu-item" @click="close(); showAbout = true"><span>ⓘ</span> {{ $t("About Pulpo") }}</button>
+            </template>
+          </MenuButton>
+        </div>
       </nav>
 
       <header class="topbar">
@@ -1502,28 +1527,37 @@ onBeforeUnmount(() => {
             <option value="">{{ $t("— the request's values —") }}</option>
             <option v-for="d in selected.datasets" :key="d.name" :value="d.name">◆ {{ d.description ? `${d.name} · ${d.description}` : d.name }}</option>
           </select>
-          <select v-model="activeEnvId" class="env" :title="$t('Environment used to resolve variables')">
-            <option value="">{{ $t("No environment") }}</option>
-            <option v-for="env in environments" :key="env.id" :value="env.id">{{ env.name }}</option>
-          </select>
-          <button class="ghost" :title="$t('Manage environments')" @click="showEnvironments = true">⚙</button>
-          <button class="ghost" :title="$t('Cookies of this environment')" @click="showCookies = true">🍪</button>
-          <button class="ghost" :title="$t('OAuth 2.0 tokens of this environment')" @click="showTokens = true">🔑</button>
-          <button class="ghost" :title="$t('Show as code: curl, fetch, Python, Java, Go, C#…')" @click="showCode = true">&lt;/&gt;</button>
           <span v-if="notice" class="notice" role="status">{{ notice }}</span>
-          <button class="ghost danger" :class="{ armed: confirmDelete }" @click="deleteSelected">
-            {{ confirmDelete ? $t("Click again to delete") : $t("Delete") }}
-          </button>
-          <button class="ghost" :disabled="!dirty.has(selected.id)" :title="$t('Ctrl+S')" @click="save()">
+          <button
+            class="save-btn"
+            :class="{ pending: dirty.has(selected.id) }"
+            :disabled="!dirty.has(selected.id)"
+            :title="$t('Ctrl+S')"
+            @click="save()"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h11l3 3v15H5zM8 3v5h7V3M8 21v-7h8v7" /></svg>
             {{ dirty.has(selected.id) ? $t("Save") : $t("Saved") }}
           </button>
-          <button
-            class="ghost"
-            :title="$t(theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme')"
-            @click="theme = theme === 'dark' ? 'light' : 'dark'"
-          >
-            {{ theme === "dark" ? "☀" : "☾" }}
+          <button class="icon-btn" :title="$t('Show as code: curl, fetch, Python, Java, Go, C#…')" @click="showCode = true">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 6.5 3 12l5.5 5.5M15.5 6.5 21 12l-5.5 5.5" /></svg>
           </button>
+          <MenuButton :title="$t('More')">
+            <template #button>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h.01M12 12h.01M19 12h.01" style="stroke-width: 3" /></svg>
+            </template>
+            <template #default="{ close }">
+              <button class="menu-item" @click="close(); showCookies = true">
+                <span>🍪</span> {{ $t("Cookies of this environment") }}
+              </button>
+              <button class="menu-item" @click="close(); showTokens = true">
+                <span>🔑</span> {{ $t("OAuth 2.0 tokens of this environment") }}
+              </button>
+              <span class="menu-sep"></span>
+              <button class="menu-item danger" @click="confirmDelete ? (close(), deleteSelected()) : deleteSelected()">
+                <span>🗑</span> {{ confirmDelete ? $t("Click again to delete") : $t("Delete") }}
+              </button>
+            </template>
+          </MenuButton>
         </div>
       </header>
 
@@ -1933,10 +1967,87 @@ main {
 .tabbar {
   display: flex;
   align-items: center;
-  gap: 4px;
-  overflow-x: auto;
+  gap: 10px;
   min-width: 0;
   margin: -4px 0 -6px;
+}
+.tabs-scroll {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+}
+.bar-right {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.env-pill {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 4px 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+.env-pill:hover {
+  border-color: var(--muted);
+}
+.env-pill svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+}
+.env-pill select {
+  max-width: 170px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  padding: 4px 2px;
+  cursor: pointer;
+  outline: none;
+}
+.env-pill select option {
+  background: var(--surface);
+}
+.save-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  cursor: pointer;
+}
+.save-btn svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linejoin: round;
+}
+.save-btn:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+.save-btn.pending {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.save-btn.pending:hover {
+  background: var(--accent-soft);
 }
 .tab {
   display: flex;
