@@ -22,6 +22,8 @@ const dragFrom = ref<number | null>(null);
 const dropOn = ref<number | null>(null);
 /** Data sets chosen for steps inside subflows: for this run only (their flow keeps its own). */
 const choices = ref<Record<string, string>>({});
+/** Step path → data set of the last run ("" = the request's values), kept as it ran. */
+const ranWith = ref<Record<string, string>>({});
 let unlisten: (() => void) | null = null;
 
 async function load() {
@@ -64,6 +66,7 @@ async function run() {
   note.value = "";
   states.value = {};
   selectedPath.value = "";
+  ranWith.value = Object.fromEntries(nodes.value.filter((n) => n.kind === "request").map((n) => [n.path, datasetOf(n)]));
   try {
     const report = await backend.runFlow(props.root, props.flowId, props.environmentId, choices.value);
     note.value = report.passed ? t("Flow passed.") : t("Flow failed: see the red step.");
@@ -127,6 +130,12 @@ async function onDrop(node: FlowPlanNode) {
 
 function datasetOf(node: FlowPlanNode): string {
   return choices.value[node.path] ?? node.dataset ?? "";
+}
+
+/** The data set shown for a step: what it ran with once it ran, else what it will use. */
+function shownDataset(node: FlowPlanNode): { name: string; ran: boolean } {
+  const ran = !!states.value[node.path] && node.path in ranWith.value;
+  return { name: ran ? ranWith.value[node.path] : datasetOf(node), ran };
 }
 
 /** A step of this flow keeps its choice in the flow file (and so in git and CI); a step
@@ -271,6 +280,13 @@ function prettyBody(body: string): string {
               <span v-if="node.condition" class="chip when">{{ $t("if {0}", { 0: node.condition }) }}</span>
               <span v-if="node.forEach" class="chip loop">{{ $t("for each {0}", { 0: node.forEach }) }}</span>
               <span v-if="node.retry" class="chip loop">{{ $t("retry {0}", { 0: node.retry }) }}</span>
+              <span
+                v-if="shownDataset(node).name"
+                class="chip data"
+                :title="shownDataset(node).ran ? $t('Data set this step ran with') : $t('Data set this step will run with')"
+              >
+                ◆ {{ shownDataset(node).name }}
+              </span>
               <span class="status">{{ statusText(node) }}</span>
             </template>
           </button>
@@ -304,6 +320,11 @@ function prettyBody(body: string): string {
           <button v-if="selected.node.kind === 'request'" class="link" @click="emit('open', selected.node.target)">
             {{ $t("Open request") }}
           </button>
+        </p>
+        <p v-if="selected.node.kind === 'request' && (shownDataset(selected.node).name || selected.node.datasets?.length)" class="muted small">
+          <template v-if="shownDataset(selected.node).ran">{{ $t("Ran with data set:") }}</template>
+          <template v-else>{{ $t("Will run with data set:") }}</template>
+          <b class="ds">{{ shownDataset(selected.node).name || $t("— the request's values —") }}</b>
         </p>
         <p v-if="selected.event?.iteration || selected.event?.note" class="muted small">
           <template v-if="selected.event.iteration">{{ $t("Last round {0}", { 0: selected.event.iteration }) }}</template>
@@ -576,6 +597,13 @@ h3 {
 }
 .chip.loop {
   color: var(--m-patch);
+}
+.ds {
+  margin-left: 4px;
+}
+.chip.data {
+  color: var(--accent);
+  font-weight: 600;
 }
 .node[draggable="true"] .card {
   cursor: grab;
