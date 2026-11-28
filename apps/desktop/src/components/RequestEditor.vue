@@ -546,7 +546,7 @@ textarea:focus,
 .tabs button {
   border: 0;
   background: transparent;
-  padding: 6px 9px;
+  padding: 6px 8px;
   border-radius: 6px;
   color: var(--muted);
   cursor: pointer;
