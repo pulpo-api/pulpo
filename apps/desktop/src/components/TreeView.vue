@@ -29,6 +29,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   select: [entry: RequestEntry];
   folder: [id: string];
+  /** A click on a folder: open its headers, auth and settings (as in Postman). */
+  openFolder: [id: string];
   menu: [node: TreeNode, x: number, y: number];
   rename: [id: string, name: string];
   drop: [id: string, targetId: string, position: DropPosition];
@@ -56,6 +58,18 @@ function toggle(id: string) {
   if (collapsed.value.has(id)) collapsed.value.delete(id);
   else collapsed.value.add(id);
   emit("folder", id);
+}
+
+/** The arrow: only opens or closes, the folder marked stays the same. */
+function flip(id: string) {
+  if (collapsed.value.has(id)) collapsed.value.delete(id);
+  else collapsed.value.add(id);
+}
+
+/** The folder row: opens and shows its settings; the arrow alone only opens or closes. */
+function openFolder(id: string) {
+  toggle(id);
+  emit("openFolder", id);
 }
 
 const WS_URL = /^\s*wss?:\/\//i;
@@ -180,8 +194,8 @@ function hintClass(node: TreeNode) {
         role="button"
         tabindex="0"
         :draggable="organizable && renamingId !== node.id"
-        @click="renamingId !== node.id && toggle(node.id)"
-        @keydown.enter="renamingId !== node.id && toggle(node.id)"
+        @click="renamingId !== node.id && openFolder(node.id)"
+        @keydown.enter="renamingId !== node.id && openFolder(node.id)"
         @keydown="onKey($event, node)"
         @dblclick.stop="startRename(node)"
         @contextmenu.prevent="emit('menu', node, $event.clientX, $event.clientY)"
@@ -190,7 +204,11 @@ function hintClass(node: TreeNode) {
         @drop="onDrop($event, node)"
         @dragend="onDragEnd"
       >
-        <span class="chev">{{ collapsed.has(node.id) && !expandAll ? "▸" : "▾" }}</span>
+        <span class="chev" :title="$t('Open or close')" @click.stop="flip(node.id)">{{ collapsed.has(node.id) && !expandAll ? "▸" : "▾" }}</span>
+        <svg class="folder-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path v-if="collapsed.has(node.id) && !expandAll" d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4.2l2 2h8.8A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z" />
+          <path v-else d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4.2l2 2h7.8A1.5 1.5 0 0 1 20 8.5V10M3 17.5V6.5M3 17.5 5.6 11h16.2l-2.5 7a1.5 1.5 0 0 1-1.4 1H4.5A1.5 1.5 0 0 1 3 17.5z" />
+        </svg>
         <input
           v-if="renamingId === node.id"
           ref="renameInput"
@@ -216,6 +234,7 @@ function hintClass(node: TreeNode) {
         :start-closed="startClosed"
         @select="emit('select', $event)"
         @folder="emit('folder', $event)"
+        @open-folder="emit('openFolder', $event)"
         @menu="(n, x, y) => emit('menu', n, x, y)"
         @rename="(id, name) => emit('rename', id, name)"
         @drop="(id, target, position) => emit('drop', id, target, position)"
@@ -304,18 +323,32 @@ function hintClass(node: TreeNode) {
   box-shadow: inset 0 0 0 1px var(--accent);
 }
 .folder {
-  margin-top: 6px;
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--muted);
-}
-.folder.target {
+  margin-top: 2px;
+  font-weight: 500;
   color: var(--text);
 }
+.folder.target {
+  background: var(--surface-2);
+}
 .chev {
-  width: 10px;
+  width: 14px;
+  flex: none;
+  text-align: center;
+  color: var(--muted);
+  border-radius: 4px;
+}
+.chev:hover {
+  color: var(--text);
+  background: var(--border);
+}
+.folder-icon {
+  flex: none;
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1.6;
+  stroke-linejoin: round;
 }
 .item.active {
   background: var(--accent-soft);

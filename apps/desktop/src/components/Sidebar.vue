@@ -334,6 +334,7 @@ function confirm() {
           :start-closed="requestCount > BIG_COLLECTION"
           @select="emit('select', $event)"
           @folder="emit('folder', $event)"
+          @open-folder="emit('editFolder', $event)"
           @menu="openMenu"
           @rename="(id, name) => emit('rename', id, name)"
           @drop="onDrop"
