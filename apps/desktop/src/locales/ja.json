@@ -405,6 +405,7 @@
  "Messages": "メッセージ",
  "Method": "メソッド",
  "Missing variables": "未定義の変数",
+ "Missing:": "未設定：",
  "Mock server": "モックサーバー",
  "Mock server: your examples as a fake API": "モックサーバー: 保存した例を偽の API として提供",
  "Model": "モデル",

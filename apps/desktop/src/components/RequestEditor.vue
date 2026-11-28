@@ -209,7 +209,7 @@ const inheritedCount = computed(
     <p v-else-if="preview && (preview.changed || preview.missing.length)" class="resolved">
       <span v-if="preview.changed" class="url" :title="preview.url">→ {{ preview.url }}</span>
       <span v-if="preview.missing.length" class="missing">
-        Missing: <code v-for="name in preview.missing" :key="name">{{ name }}</code>
+        {{ $t("Missing:") }} <code v-for="name in preview.missing" :key="name">{{ name }}</code>
       </span>
     </p>
 

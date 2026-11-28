@@ -405,6 +405,7 @@
  "Messages": "Messages",
  "Method": "Méthode",
  "Missing variables": "Variables manquantes",
+ "Missing:": "Manquantes :",
  "Mock server": "Serveur mock",
  "Mock server: your examples as a fake API": "Serveur mock : vos exemples comme fausse API",
  "Model": "Modèle",
