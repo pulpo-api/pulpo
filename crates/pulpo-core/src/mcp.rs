@@ -33,6 +33,13 @@ pub struct Server<'a> {
     root: PathBuf,
     store: &'a dyn SecretStore,
     runtime: tokio::runtime::Runtime,
+    /// What the app shows, when the chat inside the app passes it (no bridge needed).
+    live: Option<Value>,
+}
+
+/// The tools, as MCP lists them; the chat inside the app offers the same ones.
+pub fn tool_definitions() -> Value {
+    tools()
 }
 
 /// The workspace at `dir`, or the only one a few levels below it (a repo whose
@@ -307,7 +314,19 @@ impl<'a> Server<'a> {
             root,
             store,
             runtime,
+            live: None,
         })
+    }
+
+    /// Answers the `app_*` tools from this state instead of the live bridge.
+    pub fn with_live_state(mut self, state: Value) -> Self {
+        self.live = Some(state);
+        self
+    }
+
+    /// Runs one tool, as `tools/call` would: the text for the AI, or an error.
+    pub fn call_tool(&self, name: &str, args: &Value) -> Result<String, String> {
+        self.call(name, args)
     }
 
     /// Reads JSON-RPC messages, one per line, and writes the answers.
@@ -775,6 +794,9 @@ impl<'a> Server<'a> {
 
     /// What the app open on this workspace shares through the live bridge.
     fn live_state(&self) -> Result<Value, String> {
+        if let Some(state) = &self.live {
+            return Ok(state.clone());
+        }
         self.runtime.block_on(crate::live::fetch_state(&self.root))
     }
 

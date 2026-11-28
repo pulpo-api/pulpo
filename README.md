@@ -557,6 +557,12 @@ Cursor, VS Code (Copilot), Windsurf, Gemini CLI, Codex and any other MCP client 
 
 Secret values never reach the AI: they are replaced by `••••` in everything a tool returns, and requests keep `{{variables}}`. Environments named like production (`prod`, `prd`, `production`, `live`) are refused unless the AI passes `confirmProduction`, which it should only do after you say yes.
 
+## Chat with your AI inside Pulpo
+
+The 💬 button opens a chat with **the AI you choose**: a model on your computer (Ollama, LM Studio: free, nothing leaves your machine) or your own key for Anthropic, OpenAI, Google Gemini, Mistral, DeepSeek, Groq, OpenRouter or any OpenAI-compatible server. Pulpo pays for nothing and sends nothing anywhere else; keys go to the system keychain.
+
+It sees what you see (the request on screen with unsaved edits, the last responses, the last flow run) and works with the same tools as `pulpo mcp`. Ask *"why does this request fail?"*, *"write tests for this response"* or *"create a flow that logs in and lists my appointments"*. It reads the collection by itself; before it changes files or calls an API it shows you exactly what it wants to do and waits for **Allow**. Secret values reach it as `••••`, and the conversation lives in memory only.
+
 ## Share a link to a request
 
 Right-click a request → *Copy link*, or in a terminal:

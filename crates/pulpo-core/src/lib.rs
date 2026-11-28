@@ -12,6 +12,7 @@ use std::str::FromStr;
 
 pub mod certificates;
 pub mod chain;
+pub mod chat;
 pub mod codegen;
 pub mod codescan;
 pub mod collection;

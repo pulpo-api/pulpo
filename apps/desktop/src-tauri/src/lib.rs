@@ -255,6 +255,94 @@ fn mcp_command(root: String) -> Result<McpCommand, String> {
     })
 }
 
+/// The last flow run in this window: (workspace, run), for the chat.
+#[derive(Default)]
+struct LastFlowRun(std::sync::Mutex<Option<(String, serde_json::Value)>>);
+
+/// Whether the key of an AI provider is in the keychain (its value never leaves Rust).
+#[tauri::command]
+fn chat_key_status(provider: pulpo_core::chat::Provider) -> Result<bool, String> {
+    use pulpo_core::environment::SecretStore;
+    Ok(Keychain.get(&provider.key_name())?.is_some())
+}
+
+/// Keeps the key of an AI provider in the keychain ("" removes it).
+#[tauri::command]
+fn chat_set_key(provider: pulpo_core::chat::Provider, key: String) -> Result<(), String> {
+    use pulpo_core::environment::SecretStore;
+    let name = provider.key_name();
+    if key.trim().is_empty() {
+        Keychain.delete(&name)
+    } else {
+        Keychain.set(&name, key.trim())
+    }
+}
+
+/// One turn of the user's AI, with the collection tools and what is on screen (`context`).
+#[tauri::command]
+async fn chat_complete(
+    provider: pulpo_core::chat::Provider,
+    context: String,
+    messages: Vec<pulpo_core::chat::ChatMessage>,
+) -> Result<pulpo_core::chat::ChatMessage, String> {
+    use pulpo_core::environment::SecretStore;
+    let key = Keychain.get(&provider.key_name())?;
+    let system = if context.trim().is_empty() {
+        pulpo_core::chat::SYSTEM.to_string()
+    } else {
+        format!("{}\n\n{context}", pulpo_core::chat::SYSTEM)
+    };
+    pulpo_core::chat::complete(
+        &provider,
+        key.as_deref(),
+        &system,
+        &messages,
+        &pulpo_core::mcp::tool_definitions(),
+    )
+    .await
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ToolOutcome {
+    text: String,
+    is_error: bool,
+}
+
+/// Runs a tool the AI asked for (the app asked the person first when it changes
+/// something); secrets come back masked.
+#[tauri::command]
+async fn chat_tool(
+    last: tauri::State<'_, LastFlowRun>,
+    root: String,
+    name: String,
+    arguments: serde_json::Value,
+    app_state: serde_json::Value,
+) -> Result<ToolOutcome, String> {
+    let mut live = serde_json::json!({ "app": app_state });
+    if let Some((run_root, run)) = last.0.lock().map_err(|e| e.to_string())?.clone() {
+        if run_root == root {
+            live["lastFlowRun"] = run;
+        }
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let server =
+            pulpo_core::mcp::Server::new(PathBuf::from(root), &Keychain)?.with_live_state(live);
+        Ok(match server.call_tool(&name, &arguments) {
+            Ok(text) => ToolOutcome {
+                text,
+                is_error: false,
+            },
+            Err(text) => ToolOutcome {
+                text,
+                is_error: true,
+            },
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// The live bridge for the user's AI, if turned on: (workspace, bridge).
 #[derive(Default)]
 struct LiveBridge(std::sync::Mutex<Option<(String, pulpo_core::live::Live)>>);
@@ -1181,17 +1269,18 @@ async fn run_flow(
     })
     .await
     .map_err(|e| e.to_string())?;
-    // The live bridge keeps the last run for the user's AI.
+    // The user's AI (the chat, and the live bridge when on) sees the last run.
+    let last = match &result {
+        Ok(report) => serde_json::json!({ "flowId": flow_id, "report": report }),
+        Err(e) => serde_json::json!({ "flowId": flow_id, "error": e }),
+    };
+    if let Ok(mut kept) = bridge.state::<LastFlowRun>().0.lock() {
+        *kept = Some((flow_root.clone(), last.clone()));
+    }
     if let Ok(guard) = bridge.state::<LiveBridge>().0.lock() {
         if let Some((open, live)) = guard.as_ref() {
             if *open == flow_root {
-                live.set(
-                    "lastFlowRun",
-                    match &result {
-                        Ok(report) => serde_json::json!({ "flowId": flow_id, "report": report }),
-                        Err(e) => serde_json::json!({ "flowId": flow_id, "error": e }),
-                    },
-                );
+                live.set("lastFlowRun", last);
             }
         }
     }
@@ -1396,6 +1485,7 @@ pub fn run() {
         .manage(Brokers::default())
         .manage(Mocks::default())
         .manage(LiveBridge::default())
+        .manage(LastFlowRun::default())
         .manage(StartupLinks(std::sync::Mutex::new(links_in(
             std::env::args().skip(1),
         ))))
@@ -1509,6 +1599,10 @@ pub fn run() {
             live_stop,
             live_update,
             mcp_command,
+            chat_key_status,
+            chat_set_key,
+            chat_complete,
+            chat_tool,
             mqtt_publish,
             mqtt_close,
             flow_usage,

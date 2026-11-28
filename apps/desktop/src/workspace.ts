@@ -611,6 +611,30 @@ export interface FlowStepEvent {
   note?: string;
 }
 
+/** The user's own AI for the chat: where it is and which model. */
+export interface AiProvider {
+  kind: "openai" | "anthropic";
+  baseUrl: string;
+  model: string;
+}
+
+export interface ChatToolCall {
+  id: string;
+  name: string;
+  arguments: Record<string, unknown>;
+}
+
+/** A chat message as the core keeps it, the same for every provider. */
+export interface ChatMessage {
+  role: "user" | "assistant" | "tool";
+  content: string;
+  toolCalls?: ChatToolCall[];
+  toolCallId?: string;
+  isError?: boolean;
+  /** The provider's own form of the turn, sent back unchanged. */
+  raw?: unknown;
+}
+
 /** What the user's AI asks the window to show. */
 export interface LiveAction {
   action: "open_request" | "open_flow";
@@ -860,6 +884,11 @@ export interface WorkspaceBackend {
   onLiveAction?(handler: (action: LiveAction) => void): Promise<() => void>;
   /** Desktop only: how an MCP client starts this app as the server of a workspace. */
   mcpCommand?(root: string): Promise<{ command: string; args: string[] }>;
+  /** Desktop only: the chat with the user's own AI. Keys stay in the keychain. */
+  chatKeyStatus?(provider: AiProvider): Promise<boolean>;
+  chatSetKey?(provider: AiProvider, key: string): Promise<void>;
+  chatComplete?(provider: AiProvider, context: string, messages: ChatMessage[]): Promise<ChatMessage>;
+  chatTool?(root: string, name: string, args: unknown, appState: unknown): Promise<{ text: string; isError: boolean }>;
   /** Connects to an MQTT broker and subscribes; every message goes to `onMessage`. */
   mqttConnect?(root: string, entry: RequestEntry, environmentId: string, onMessage: (m: MqttMessage) => void): Promise<MqttSession>;
   /** The SOAP operations of a WSDL (workspace file or URL), with sample envelopes. */
@@ -1033,6 +1062,11 @@ const tauriBackend: WorkspaceBackend = {
     return listen<LiveAction>("live-action", (event) => handler(event.payload));
   },
   mcpCommand: (root) => invoke<{ command: string; args: string[] }>("mcp_command", { root }),
+  chatKeyStatus: (provider) => invoke<boolean>("chat_key_status", { provider }),
+  chatSetKey: (provider, key) => invoke<void>("chat_set_key", { provider, key }),
+  chatComplete: (provider, context, messages) => invoke<ChatMessage>("chat_complete", { provider, context, messages }),
+  chatTool: (root, name, args, appState) =>
+    invoke<{ text: string; isError: boolean }>("chat_tool", { root, name, arguments: args, appState }),
   async onMockHit(handler) {
     const { listen } = await import("@tauri-apps/api/event");
     return listen<MockHit>("mock-hit", (event) => handler(event.payload));

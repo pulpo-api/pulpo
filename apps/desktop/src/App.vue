@@ -20,6 +20,7 @@ import FlowView from "./components/FlowView.vue";
 import ContractsPanel from "./components/ContractsPanel.vue";
 import MockPanel from "./components/MockPanel.vue";
 import AiPanel from "./components/AiPanel.vue";
+import ChatPanel from "./components/ChatPanel.vue";
 import OpenApiEditor from "./components/OpenApiEditor.vue";
 import CommandPalette, { type PaletteItem } from "./components/CommandPalette.vue";
 import { AUTHOR, AUTHOR_URL, ISSUES_URL, REPO_URL } from "./about";
@@ -174,6 +175,7 @@ const paletteItems = computed<PaletteItem[]>(() => {
     action("contracts", "API contracts", () => (showContracts.value = true), "OpenAPI, .proto, WSDL, GraphQL");
     action("mock", "Mock server", () => (showMock.value = true));
     action("ai", "Your AI", () => (showAi.value = true));
+    action("chat", "Chat with your AI", () => (showChat.value = true));
     action("open", "Open another folder", () => void openFolder());
   }
   const toggleTheme = () => (theme.value = theme.value === "dark" ? "light" : "dark");
@@ -733,9 +735,12 @@ watch(
 );
 
 /** What the window shows, for the AI; null while the bridge is off. */
-const liveState = computed(() => {
+const liveState = computed(() => (aiLive.value ? screenState() : null));
+
+/** What the window shows: for the live bridge and the chat. Secrets are masked in Rust. */
+function screenState() {
   const ws = workspace.value;
-  if (!aiLive.value || !ws) return null;
+  if (!ws) return null;
   const env = environments.value.find((e) => e.id === activeEnvId.value);
   const node = selected.value;
   const results: Record<string, unknown> = {};
@@ -772,7 +777,26 @@ const liveState = computed(() => {
         : null,
     results,
   };
-});
+}
+
+// ---- the chat with the user's own AI
+const showChat = ref(false);
+/** A few lines for the AI about what is on screen (it asks app_state for the rest). */
+function chatContext(): string {
+  const state = screenState();
+  if (!state) return "";
+  const lines = [`Workspace: ${state.workspace}.`, `Environment in use: ${state.environment ?? "none"}.`];
+  if (state.active) lines.push(`On screen: the request "${state.active.name}" (id ${state.active.id})${state.active.unsaved ? ", with unsaved edits" : ""}.`);
+  else if (state.openFlow) lines.push(`On screen: the flow "${state.openFlow.name}" (id ${state.openFlow.id}).`);
+  return lines.join("\n");
+}
+function openRequestById(id: string) {
+  const node = requests.value.find((n) => n.id === id);
+  if (node) {
+    select(toEntry(node));
+    pinTab(node.id);
+  }
+}
 
 let lastLive = "";
 let liveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -797,11 +821,7 @@ onMounted(async () => {
   unlistenLive =
     (await backend.onLiveAction?.((action) => {
       if (action.action === "open_request") {
-        const node = requests.value.find((n) => n.id === action.id);
-        if (node) {
-          select(toEntry(node));
-          pinTab(node.id);
-        }
+        openRequestById(action.id);
       } else if (action.action === "open_flow" && flows.value.some((f) => f.id === action.id)) {
         openFlow(action.id);
       }
@@ -1182,6 +1202,7 @@ onBeforeUnmount(() => {
       @mock="showMock = true"
       :ai-live="aiLive"
       @ai="showAi = true"
+      @chat="showChat = !showChat"
       :flows="flows"
       :open-flow-id="flowView"
       @open-flow="openFlow"
@@ -1526,6 +1547,16 @@ onBeforeUnmount(() => {
 
     <MockPanel v-if="showMock && workspace" :workspace="workspace" @close="showMock = false" />
     <AiPanel v-if="showAi && workspace" v-model:live="aiLive" :workspace="workspace" @close="showAi = false" />
+    <ChatPanel
+      v-if="showChat && workspace"
+      :root="workspace.root"
+      :app-state="screenState"
+      :context="chatContext"
+      @close="showChat = false"
+      @open-request="openRequestById"
+      @changed="afterContracts"
+      @open-flow="(id) => flows.some((f) => f.id === id) && openFlow(id)"
+    />
 
     <ContractsPanel
       v-if="showContracts && workspace"
