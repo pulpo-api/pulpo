@@ -7,10 +7,24 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use crate::git_accounts::GitAuth;
+
 /// Runs git in `dir`. It never asks for credentials on a terminal: without a credential
 /// helper, pull and push fail with git's message instead of hanging.
 pub fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let output = Command::new("git")
+    git_as(dir, args, None)
+}
+
+/// Runs git in `dir` as `auth`'s account for this one command (see `GitAuth`), or with
+/// git's own credentials when `None`. Commits made this way carry the account's name.
+pub fn git_as(dir: &Path, args: &[&str], auth: Option<&GitAuth>) -> Result<String, String> {
+    let mut command = Command::new("git");
+    if let Some(auth) = auth {
+        let remote = remote_url(dir);
+        let (config, env) = auth.git_config(remote.as_deref());
+        command.args(config).args(auth.identity_config()).envs(env);
+    }
+    let output = command
         .args(args)
         .current_dir(dir)
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -263,11 +277,19 @@ pub fn switch(dir: &Path, branch: &str, create: bool) -> Result<(), String> {
 
 /// Commits every change of the workspace (and only of the workspace).
 pub fn commit(dir: &Path, message: &str) -> Result<String, String> {
+    commit_as(dir, message, None)
+}
+
+/// Commits the workspace; with an account, under its name and e-mail.
+pub fn commit_as(dir: &Path, message: &str, auth: Option<&GitAuth>) -> Result<String, String> {
     if message.trim().is_empty() {
         return Err("write a commit message".into());
     }
     git(dir, &["add", "--all", "--", "."])?;
-    git(dir, &["commit", "-m", message.trim(), "--", "."])?;
+    let mut args: Vec<String> = auth.map(GitAuth::identity_config).unwrap_or_default();
+    args.extend(["commit", "-m", message.trim(), "--", "."].map(String::from));
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    git(dir, &args)?;
     Ok(git(dir, &["rev-parse", "--short", "HEAD"])?
         .trim()
         .to_string())
@@ -275,18 +297,69 @@ pub fn commit(dir: &Path, message: &str) -> Result<String, String> {
 
 /// Fast-forward pull of the current branch.
 pub fn pull(dir: &Path) -> Result<String, String> {
-    git(dir, &["pull", "--ff-only"]).map(|o| o.trim().to_string())
+    pull_as(dir, None)
+}
+
+pub fn pull_as(dir: &Path, auth: Option<&GitAuth>) -> Result<String, String> {
+    git_as(dir, &["pull", "--ff-only"], auth).map(|o| o.trim().to_string())
 }
 
 /// Pushes the current branch, setting its upstream the first time.
 pub fn push(dir: &Path) -> Result<String, String> {
+    push_as(dir, None)
+}
+
+pub fn push_as(dir: &Path, auth: Option<&GitAuth>) -> Result<String, String> {
     let current = status(dir)?;
     let result = if current.upstream.is_some() {
-        git(dir, &["push"])
+        git_as(dir, &["push"], auth)
     } else {
-        git(dir, &["push", "--set-upstream", "origin", &current.branch])
+        git_as(
+            dir,
+            &["push", "--set-upstream", "origin", &current.branch],
+            auth,
+        )
     };
     result.map(|o| o.trim().to_string())
+}
+
+/// The address of the remote the current branch follows (else `origin`).
+pub fn remote_url(dir: &Path) -> Option<String> {
+    let remote = git(
+        dir,
+        &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
+    )
+    .ok()
+    .and_then(|u| u.trim().split_once('/').map(|(r, _)| r.to_string()))
+    .unwrap_or_else(|| "origin".to_string());
+    git(dir, &["remote", "get-url", &remote])
+        .ok()
+        .map(|u| u.trim().to_string())
+        .filter(|u| !u.is_empty())
+}
+
+/// Clones `url` into `parent/name` as `auth`'s account; returns the new folder.
+pub fn clone_as(
+    parent: &Path,
+    name: &str,
+    url: &str,
+    auth: Option<&GitAuth>,
+) -> Result<PathBuf, String> {
+    let name = name.trim();
+    if name.is_empty()
+        || name.contains(['/', '\\'])
+        || name.starts_with('.')
+        || url.trim().starts_with('-')
+    {
+        return Err("invalid folder name or address".into());
+    }
+    let target = parent.join(name);
+    if target.exists() {
+        return Err(format!("{} already exists", target.display()));
+    }
+    let target_text = target.to_string_lossy().to_string();
+    git_as(parent, &["clone", "--", url.trim(), &target_text], auth)?;
+    Ok(target)
 }
 
 #[cfg(test)]
@@ -302,6 +375,64 @@ pub(crate) mod tests {
         run(&["config", "user.name", "Test"]);
         run(&["config", "commit.gpgsign", "false"]);
         dir
+    }
+
+    fn account_auth() -> GitAuth {
+        GitAuth {
+            username: "ana".into(),
+            token: "tok-123".into(),
+            host: "github.com".into(),
+            name: "Ana Company".into(),
+            email: "ana@company.com".into(),
+        }
+    }
+
+    #[test]
+    fn git_asks_pulpo_for_the_account_token_and_nothing_else() {
+        let dir = repo();
+        let (config, env) = account_auth().git_config(None);
+        let mut child = Command::new("git")
+            .args(&config)
+            .args(["credential", "fill"])
+            .current_dir(dir.path())
+            .envs(env)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"protocol=https\nhost=github.com\n\n")
+            .unwrap();
+        let out = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
+        assert!(out.contains("username=ana"), "{out}");
+        assert!(out.contains("password=tok-123"), "{out}");
+    }
+
+    #[test]
+    fn commits_carry_the_account_name_and_clones_work_with_it() {
+        let dir = repo();
+        let ws = dir.path().join("api");
+        fs::create_dir_all(&ws).unwrap();
+        fs::write(ws.join("a.txt"), "one").unwrap();
+        commit_as(&ws, "first", Some(&account_auth())).unwrap();
+        let author = git(&ws, &["log", "-1", "--format=%an <%ae>"]).unwrap();
+        assert_eq!(author.trim(), "Ana Company <ana@company.com>");
+
+        let parent = tempfile::tempdir().unwrap();
+        let source = dir.path().to_string_lossy().to_string();
+        let cloned = clone_as(parent.path(), "copy", &source, Some(&account_auth())).unwrap();
+        assert!(cloned.join("api/a.txt").is_file());
+        assert!(
+            clone_as(parent.path(), "copy", &source, None).is_err(),
+            "never over a folder"
+        );
+        assert!(clone_as(parent.path(), "../x", &source, None).is_err());
+        assert_eq!(pull_as(&cloned, Some(&account_auth())).map(|_| ()), Ok(()));
+        assert_eq!(remote_url(&cloned).as_deref(), Some(source.as_str()));
     }
 
     #[test]

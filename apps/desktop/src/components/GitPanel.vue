@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { t } from "../i18n";
 import { computed, onMounted, ref } from "vue";
-import { backend, type DiffItem, type GitPanel } from "../workspace";
+import { backend, type DiffItem, type GitAccount, type GitPanel } from "../workspace";
 
 const props = defineProps<{ root: string; unsaved: number; names: Record<string, string> }>();
-const emit = defineEmits<{ close: []; open: [id: string]; reload: [] }>();
+const emit = defineEmits<{ close: []; open: [id: string]; reload: []; accounts: [] }>();
 
 const panel = ref<GitPanel | null>(null);
 const problem = ref("");
@@ -24,6 +24,39 @@ async function load() {
   }
 }
 onMounted(load);
+
+// ---- the account of this collection (B6.6)
+const accounts = ref<GitAccount[]>([]);
+const accountId = ref<string | null>(null);
+const suggestion = ref<{ id: string; canPush: boolean | null; remote: string } | null>(null);
+const current = computed(() => accounts.value.find((a) => a.id === accountId.value) ?? null);
+const suggested = computed(() =>
+  suggestion.value && suggestion.value.id !== accountId.value ? accounts.value.find((a) => a.id === suggestion.value!.id) ?? null : null,
+);
+
+async function loadAccounts() {
+  if (!backend.gitAccounts) return;
+  try {
+    accounts.value = await backend.gitAccounts();
+    const id = await backend.gitWorkspaceAccount!(props.root);
+    accountId.value = accounts.value.some((a) => a.id === id) ? id : null;
+    suggestion.value = accounts.value.length ? await backend.gitAccountSuggest!(props.root).catch(() => null) : null;
+  } catch (e) {
+    problem.value = String(e);
+  }
+}
+onMounted(loadAccounts);
+defineExpose({ loadAccounts });
+
+async function useAccount(id: string | null) {
+  try {
+    await backend.gitSetWorkspaceAccount!(props.root, id);
+    accountId.value = id;
+    note.value = id ? t("Pull, push and commit now use {0}.", { 0: current.value?.login ?? "" }) : t("Back to git's own credentials.");
+  } catch (e) {
+    problem.value = String(e);
+  }
+}
 
 const changes = computed(() => panel.value?.changes ?? null);
 const otherFiles = computed(() => panel.value?.status.files.length ?? 0);
@@ -121,6 +154,19 @@ const blockedByUnsaved = computed(() =>
           </button>
         </div>
         <p v-if="blockedByUnsaved" class="warn">{{ blockedByUnsaved }}</p>
+        <div v-if="backend.gitAccounts" class="account-bar">
+          <span class="muted">{{ $t("Account") }}</span>
+          <select :value="accountId ?? ''" :aria-label="$t('Git account of this collection')" @change="useAccount(($event.target as HTMLSelectElement).value || null)">
+            <option value="">{{ $t("git's own credentials") }}</option>
+            <option v-for="a in accounts" :key="a.id" :value="a.id">{{ a.login }} · {{ a.host }}</option>
+          </select>
+          <span v-if="current" class="muted small">{{ $t("commits as {0}", { 0: current.email ? `${current.name} <${current.email}>` : current.name }) }}</span>
+          <button v-if="suggested" class="ghost small" @click="useAccount(suggested.id)">
+            {{ suggestion?.canPush ? $t("Use {0} (can push)", { 0: suggested.login }) : $t("Use {0}", { 0: suggested.login }) }}
+          </button>
+          <span class="grow"></span>
+          <button class="link small" @click="emit('accounts')">{{ $t("Manage accounts") }}</button>
+        </div>
 
         <div class="list">
           <p v-if="!changedCount" class="empty">{{ $t("No changes since the last commit.") }}</p>
@@ -325,5 +371,21 @@ textarea {
   .change ul {
     margin-left: 0;
   }
+}
+.account-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+.account-bar .small {
+  font-size: 12px;
+}
+.account-bar .link {
+  border: none;
+  background: none;
+  color: var(--accent);
+  cursor: pointer;
 }
 </style>

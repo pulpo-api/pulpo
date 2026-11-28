@@ -1567,8 +1567,13 @@ async fn git_panel(root: String) -> Result<GitPanel, String> {
 }
 
 #[tauri::command]
-async fn git_commit(root: String, message: String) -> Result<String, String> {
-    blocking(move || pulpo_core::git::commit(Path::new(&root), &message)).await
+async fn git_commit(
+    app: tauri::AppHandle,
+    root: String,
+    message: String,
+) -> Result<String, String> {
+    let auth = git_auth_for(&app, Path::new(&root))?;
+    blocking(move || pulpo_core::git::commit_as(Path::new(&root), &message, auth.as_ref())).await
 }
 
 #[tauri::command]
@@ -1577,13 +1582,240 @@ async fn git_switch(root: String, branch: String, create: bool) -> Result<(), St
 }
 
 #[tauri::command]
-async fn git_pull(root: String) -> Result<String, String> {
-    blocking(move || pulpo_core::git::pull(Path::new(&root))).await
+async fn git_pull(app: tauri::AppHandle, root: String) -> Result<String, String> {
+    let auth = git_auth_for(&app, Path::new(&root))?;
+    blocking(move || pulpo_core::git::pull_as(Path::new(&root), auth.as_ref())).await
 }
 
 #[tauri::command]
-async fn git_push(root: String) -> Result<String, String> {
-    blocking(move || pulpo_core::git::push(Path::new(&root))).await
+async fn git_push(app: tauri::AppHandle, root: String) -> Result<String, String> {
+    let auth = git_auth_for(&app, Path::new(&root))?;
+    blocking(move || pulpo_core::git::push_as(Path::new(&root), auth.as_ref())).await
+}
+
+// ---------------------------------------------------------------- git accounts (B6.6)
+
+use pulpo_core::git_accounts::{self, GitAccount, GitAuth};
+
+fn config_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    app.path().app_config_dir().map_err(|e| e.to_string())
+}
+
+fn git_account(app: &tauri::AppHandle, id: &str) -> Result<(GitAccount, String), String> {
+    use pulpo_core::environment::SecretStore;
+    let account = git_accounts::load(&config_dir(app)?)
+        .into_iter()
+        .find(|a| a.id == id)
+        .ok_or("that git account no longer exists: choose another one")?;
+    let token = Keychain.get(&account.token_key())?.ok_or_else(|| {
+        format!(
+            "the token of {} is not in the keychain: add the account again",
+            account.label()
+        )
+    })?;
+    Ok((account, token))
+}
+
+/// The account of this collection for git, if it has one (else git's own credentials).
+fn git_auth_for(app: &tauri::AppHandle, root: &Path) -> Result<Option<GitAuth>, String> {
+    match git_accounts::for_workspace(root) {
+        None => Ok(None),
+        Some(id) => {
+            let (account, token) = git_account(app, &id)?;
+            Ok(Some(GitAuth::new(&account, token)))
+        }
+    }
+}
+
+#[tauri::command]
+fn git_accounts(app: tauri::AppHandle) -> Result<Vec<GitAccount>, String> {
+    Ok(git_accounts::load(&config_dir(&app)?))
+}
+
+/// Checks the token with the provider, keeps it in the keychain and adds the account
+/// (or renews the token of the same account).
+#[tauri::command]
+async fn git_account_add(
+    app: tauri::AppHandle,
+    provider: git_accounts::GitProvider,
+    host: String,
+    token: String,
+    email: Option<String>,
+    git_username: Option<String>,
+) -> Result<GitAccount, String> {
+    use pulpo_core::environment::SecretStore;
+    let draft = GitAccount {
+        id: git_accounts::new_id(),
+        provider,
+        host: if host.trim().is_empty() {
+            git_accounts::default_host(provider).to_string()
+        } else {
+            host
+        },
+        login: String::new(),
+        name: String::new(),
+        email: email.unwrap_or_default(),
+        git_username: git_username.unwrap_or_default(),
+    };
+    let mut account = git_accounts::identify(draft, token.trim()).await?;
+    let dir = config_dir(&app)?;
+    let mut list = git_accounts::load(&dir);
+    if let Some(same) = list.iter().find(|a| {
+        a.provider == account.provider && a.host == account.host && a.login == account.login
+    }) {
+        account.id = same.id.clone();
+    }
+    Keychain.set(&account.token_key(), token.trim())?;
+    list.retain(|a| a.id != account.id);
+    list.push(account.clone());
+    git_accounts::save(&dir, &list)?;
+    Ok(account)
+}
+
+#[tauri::command]
+fn git_account_remove(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    use pulpo_core::environment::SecretStore;
+    let dir = config_dir(&app)?;
+    let mut list = git_accounts::load(&dir);
+    list.retain(|a| a.id != id);
+    Keychain.delete(&git_accounts::token_key(&id))?;
+    git_accounts::save(&dir, &list)
+}
+
+#[tauri::command]
+fn git_workspace_account(root: String) -> Option<String> {
+    git_accounts::for_workspace(Path::new(&root))
+}
+
+#[tauri::command]
+fn git_set_workspace_account(root: String, id: Option<String>) -> Result<(), String> {
+    git_accounts::set_for_workspace(Path::new(&root), id.as_deref())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AccountSuggestion {
+    id: String,
+    can_push: Option<bool>,
+    remote: String,
+}
+
+/// The account that fits this repository's remote: same host (or an SSH alias of it),
+/// preferring the one the provider says can push.
+#[tauri::command]
+async fn git_account_suggest(
+    app: tauri::AppHandle,
+    root: String,
+) -> Result<Option<AccountSuggestion>, String> {
+    use pulpo_core::environment::SecretStore;
+    let Some(url) = pulpo_core::git::remote_url(Path::new(&root)) else {
+        return Ok(None);
+    };
+    let Some(remote) = git_accounts::parse_remote(&url) else {
+        return Ok(None);
+    };
+    let candidates: Vec<GitAccount> = git_accounts::load(&config_dir(&app)?)
+        .into_iter()
+        .filter(|a| remote.matches(a))
+        .collect();
+    let mut best: Option<AccountSuggestion> = None;
+    for account in candidates {
+        let token = Keychain.get(&account.token_key())?.unwrap_or_default();
+        let can_push = if token.is_empty() {
+            None
+        } else {
+            git_accounts::can_push(&account, &token, &remote)
+                .await
+                .unwrap_or(None)
+        };
+        let better = match &best {
+            None => true,
+            Some(b) => can_push == Some(true) && b.can_push != Some(true),
+        };
+        if better {
+            best = Some(AccountSuggestion {
+                id: account.id.clone(),
+                can_push,
+                remote: remote.path.clone(),
+            });
+        }
+    }
+    Ok(best)
+}
+
+#[tauri::command]
+async fn git_shared(app: tauri::AppHandle, id: String) -> Result<git_accounts::Shared, String> {
+    let (account, token) = git_account(&app, &id)?;
+    git_accounts::shared(&account, &token).await
+}
+
+#[tauri::command]
+async fn git_accept_invitation(
+    app: tauri::AppHandle,
+    id: String,
+    invitation: u64,
+) -> Result<(), String> {
+    let (account, token) = git_account(&app, &id)?;
+    git_accounts::accept_invitation(&account, &token, invitation).await
+}
+
+/// Clones with the account into `parent/name` and leaves the account set on every Pulpo
+/// collection inside; returns the first collection (or the clone's folder).
+#[tauri::command]
+async fn git_clone(
+    app: tauri::AppHandle,
+    id: String,
+    url: String,
+    parent: String,
+    name: String,
+) -> Result<String, String> {
+    let (account, token) = git_account(&app, &id)?;
+    let auth = GitAuth::new(&account, token);
+    blocking(move || {
+        let folder = pulpo_core::git::clone_as(Path::new(&parent), &name, &url, Some(&auth))?;
+        let mut collections = Vec::new();
+        find_collections(&folder, 0, &mut collections);
+        for c in &collections {
+            git_accounts::set_for_workspace(c, Some(&id))?;
+        }
+        if collections.is_empty() {
+            git_accounts::set_for_workspace(&folder, Some(&id))?;
+        }
+        Ok(collections
+            .first()
+            .unwrap_or(&folder)
+            .to_string_lossy()
+            .to_string())
+    })
+    .await
+}
+
+/// Folders with a `pulpo.yaml`, up to four levels down.
+fn find_collections(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    if dir.join(pulpo_core::collection::WORKSPACE_FILE).is_file() {
+        out.push(dir.to_path_buf());
+        return;
+    }
+    if depth >= 4 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut dirs: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_dir()
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| !n.starts_with('.') && n != "node_modules" && n != "target")
+        })
+        .collect();
+    dirs.sort();
+    for d in dirs {
+        find_collections(&d, depth + 1, out);
+    }
 }
 
 /// Exports a folder ("" = the workspace) as Postman, OpenAPI or a .http file.
@@ -1798,6 +2030,15 @@ pub fn run() {
             chat_key_status,
             chat_set_key,
             chat_connections,
+            git_accounts,
+            git_account_add,
+            git_account_remove,
+            git_workspace_account,
+            git_set_workspace_account,
+            git_account_suggest,
+            git_shared,
+            git_accept_invitation,
+            git_clone,
             chat_save_connections,
             chat_workspace_connection,
             chat_set_workspace_connection,

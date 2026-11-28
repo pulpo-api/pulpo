@@ -25,6 +25,7 @@ import ContractsPanel from "./components/ContractsPanel.vue";
 import MockPanel from "./components/MockPanel.vue";
 import AiPanel from "./components/AiPanel.vue";
 import ChatPanel from "./components/ChatPanel.vue";
+import GitAccountsPanel from "./components/GitAccountsPanel.vue";
 import HistoryPanel from "./components/HistoryPanel.vue";
 import CapturePanel from "./components/CapturePanel.vue";
 import PluginsPanel from "./components/PluginsPanel.vue";
@@ -116,6 +117,8 @@ const showImport = ref(false);
 /** Folder being exported ("" = the whole collection); null = dialog closed. */
 const exporting = ref<string | null>(null);
 const showGit = ref(false);
+const showGitAccounts = ref(false);
+const gitPanel = ref<InstanceType<typeof GitPanel> | null>(null);
 
 // ---- API contracts
 const showContracts = ref(false);
@@ -1492,6 +1495,7 @@ onBeforeUnmount(() => {
               <button class="menu-item" @click="close(); showShortcuts = true">
                 <span>⌨</span> {{ $t("Keyboard shortcuts") }} <kbd>Ctrl+/</kbd>
               </button>
+              <button v-if="backend.persistent" class="menu-item" @click="close(); showGitAccounts = true"><span>⑂</span> {{ $t("Git accounts") }}</button>
               <button class="menu-item" @click="close(); showAbout = true"><span>ⓘ</span> {{ $t("About Pulpo") }}</button>
             </template>
           </MenuButton>
@@ -1845,12 +1849,21 @@ onBeforeUnmount(() => {
 
     <GitPanel
       v-if="showGit && workspace"
+      ref="gitPanel"
+      @accounts="showGitAccounts = true"
       :root="workspace.root"
       :unsaved="dirty.size"
       :names="requestNames"
       @open="(id) => { showGit = false; openFromTokens(id); }"
       @reload="organize(async () => {}).then(checkDrift)"
       @close="showGit = false"
+    />
+
+    <GitAccountsPanel
+      v-if="showGitAccounts"
+      @close="showGitAccounts = false"
+      @changed="gitPanel?.loadAccounts()"
+      @opened="(root) => { showGitAccounts = false; showGit = false; openRoot(root); }"
     />
 
     <ExportDialog

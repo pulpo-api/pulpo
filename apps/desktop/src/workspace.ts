@@ -701,6 +701,24 @@ export interface AiProvider {
   keyId?: string;
 }
 
+export type GitProvider = "github" | "gitlab" | "bitbucket" | "gitea";
+
+/** One of the person's git accounts; its token stays in the keychain. */
+export interface GitAccount {
+  id: string;
+  provider: GitProvider;
+  host: string;
+  login: string;
+  name: string;
+  email: string;
+  gitUsername?: string;
+}
+
+export interface GitShared {
+  invitations: { id: number; fullName: string; inviter: string }[];
+  repos: { fullName: string; cloneUrl: string; private: boolean; canPush: boolean | null; updated: string }[];
+}
+
 /** One of the person's AIs, with a name: "Claude · Company A", "Ollama · personal". */
 export interface AiConnection {
   id: string;
@@ -1104,6 +1122,16 @@ export interface WorkspaceBackend {
   gitSwitch?(root: string, branch: string, create: boolean): Promise<void>;
   gitPull?(root: string): Promise<string>;
   gitPush?(root: string): Promise<string>;
+  /** Desktop only (B6.6): git accounts and the one of each collection. */
+  gitAccounts?(): Promise<GitAccount[]>;
+  gitAccountAdd?(provider: GitProvider, host: string, token: string, email: string | null, gitUsername: string | null): Promise<GitAccount>;
+  gitAccountRemove?(id: string): Promise<void>;
+  gitWorkspaceAccount?(root: string): Promise<string | null>;
+  gitSetWorkspaceAccount?(root: string, id: string | null): Promise<void>;
+  gitAccountSuggest?(root: string): Promise<{ id: string; canPush: boolean | null; remote: string } | null>;
+  gitShared?(id: string): Promise<GitShared>;
+  gitAcceptInvitation?(id: string, invitation: number): Promise<void>;
+  gitClone?(id: string, url: string, parent: string, name: string): Promise<string>;
   /** Desktop only: asks where to save and writes the text; false when cancelled. */
   saveTextFile?(defaultName: string, text: string): Promise<boolean>;
   /** Desktop only: picks a file to upload and returns its absolute path. */
@@ -1381,6 +1409,16 @@ const tauriBackend: WorkspaceBackend = {
   gitSwitch: (root, branch, create) => invoke<void>("git_switch", { root, branch, create }),
   gitPull: (root) => invoke<string>("git_pull", { root }),
   gitPush: (root) => invoke<string>("git_push", { root }),
+  gitAccounts: () => invoke<GitAccount[]>("git_accounts"),
+  gitAccountAdd: (provider, host, token, email, gitUsername) =>
+    invoke<GitAccount>("git_account_add", { provider, host, token, email, gitUsername }),
+  gitAccountRemove: (id) => invoke<void>("git_account_remove", { id }),
+  gitWorkspaceAccount: (root) => invoke<string | null>("git_workspace_account", { root }),
+  gitSetWorkspaceAccount: (root, id) => invoke<void>("git_set_workspace_account", { root, id }),
+  gitAccountSuggest: (root) => invoke<{ id: string; canPush: boolean | null; remote: string } | null>("git_account_suggest", { root }),
+  gitShared: (id) => invoke<GitShared>("git_shared", { id }),
+  gitAcceptInvitation: (id, invitation) => invoke<void>("git_accept_invitation", { id, invitation }),
+  gitClone: (id, url, parent, name) => invoke<string>("git_clone", { id, url, parent, name }),
   exportCollection: (root, folderId, format) => invoke<Exported>("export_collection", { root, folderId, format }),
   exportEnvironment: (root, environmentId) => invoke<Exported>("export_environment", { root, environmentId }),
   async saveTextFile(defaultName, text) {
