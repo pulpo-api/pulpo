@@ -24,10 +24,14 @@ pub fn git_as(dir: &Path, args: &[&str], auth: Option<&GitAuth>) -> Result<Strin
         let (config, env) = auth.git_config(remote.as_deref());
         command.args(config).args(auth.identity_config()).envs(env);
     }
+    // A Credential Manager account may need its sign-in again: let it ask (the person
+    // pressed pull or push). Otherwise git never waits on a terminal nobody sees.
+    if !auth.is_some_and(|a| a.system) {
+        command.env("GIT_TERMINAL_PROMPT", "0");
+    }
     let output = command
         .args(args)
         .current_dir(dir)
-        .env("GIT_TERMINAL_PROMPT", "0")
         .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .output()

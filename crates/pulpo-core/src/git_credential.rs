@@ -7,9 +7,21 @@
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-fn git() -> Command {
+/// git for a credential command. Only a background one gets `GIT_TERMINAL_PROMPT=0`:
+/// Git Credential Manager reads it as "never ask", even with its own window or the
+/// browser, so a sign-in the person asked for must not carry it.
+fn git(interactive: bool) -> Command {
     let mut command = Command::new("git");
-    command.env("GIT_TERMINAL_PROMPT", "0").env("LC_ALL", "C");
+    command.env("LC_ALL", "C");
+    if interactive {
+        command
+            .env_remove("GIT_TERMINAL_PROMPT")
+            .env_remove("GCM_INTERACTIVE");
+    } else {
+        command
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GCM_INTERACTIVE", "never");
+    }
     command
 }
 
@@ -46,7 +58,7 @@ fn run(mut command: Command, input: Option<&str>) -> Result<String, String> {
 
 /// The Git Credential Manager's version, if it is installed.
 pub fn manager_version() -> Option<String> {
-    let mut command = git();
+    let mut command = git(false);
     command.args(["credential-manager", "--version"]);
     run(command, None)
         .ok()
@@ -64,11 +76,10 @@ fn url_args(host: &str) -> Vec<String> {
 
 /// GitHub accounts the Credential Manager keeps for `host`.
 pub fn github_accounts(host: &str) -> Vec<String> {
-    let mut command = git();
+    let mut command = git(false);
     command
         .args(["credential-manager", "github", "list"])
-        .args(url_args(host))
-        .env("GCM_INTERACTIVE", "never");
+        .args(url_args(host));
     run(command, None)
         .map(|out| {
             out.lines()
@@ -83,7 +94,7 @@ pub fn github_accounts(host: &str) -> Vec<String> {
 /// Signs in to GitHub with the browser through the Credential Manager, which keeps the
 /// account. Waits until the person finishes (or closes) the sign-in.
 pub fn github_login(host: &str, username: Option<&str>) -> Result<(), String> {
-    let mut command = git();
+    let mut command = git(true);
     command
         .args(["credential-manager", "github", "login", "--browser"])
         .args(url_args(host));
@@ -122,11 +133,8 @@ pub(crate) fn fill_with(
     interactive: bool,
     config: &[String],
 ) -> Result<(String, String), String> {
-    let mut command = git();
+    let mut command = git(interactive);
     command.args(config).args(["credential", "fill"]);
-    if !interactive {
-        command.env("GCM_INTERACTIVE", "never");
-    }
     let out = run(command, Some(&request(host, username, None)))
         .map_err(|e| format!("no credentials for {host}: {e}"))?;
     let value = |key: &str| {
@@ -153,7 +161,7 @@ pub(crate) fn approve_with(
     token: &str,
     config: &[String],
 ) -> Result<(), String> {
-    let mut command = git();
+    let mut command = git(false);
     command.args(config).args(["credential", "approve"]);
     run(command, Some(&request(host, Some(username), Some(token)))).map(|_| ())
 }
@@ -161,6 +169,29 @@ pub(crate) fn approve_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_background_calls_forbid_asking() {
+        let env = |c: &Command| {
+            c.get_envs()
+                .map(|(k, v)| {
+                    (
+                        k.to_string_lossy().to_string(),
+                        v.map(|v| v.to_string_lossy().to_string()),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let quiet = env(&git(false));
+        assert!(quiet.contains(&("GIT_TERMINAL_PROMPT".into(), Some("0".into()))));
+        assert!(quiet.contains(&("GCM_INTERACTIVE".into(), Some("never".into()))));
+        let asked = env(&git(true));
+        assert!(
+            asked.contains(&("GIT_TERMINAL_PROMPT".into(), None)),
+            "removed, not set to 0: {asked:?}"
+        );
+        assert!(!asked.iter().any(|(_, v)| v.as_deref() == Some("never")));
+    }
 
     #[test]
     fn credentials_go_through_the_helpers_and_are_kept_by_them() {
