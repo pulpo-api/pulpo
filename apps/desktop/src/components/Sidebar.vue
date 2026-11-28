@@ -87,6 +87,14 @@ function filter(nodes: TreeNode[], words: string[]): TreeNode[] {
 }
 
 const words = computed(() => query.value.toLowerCase().split(/\s+/).filter(Boolean));
+/** Above this many requests the tree starts with its folders closed. */
+const BIG_COLLECTION = 200;
+const requestCount = computed(() => {
+  let count = 0;
+  const walk = (nodes: TreeNode[]) => nodes.forEach((n) => (n.type === "folder" ? walk(n.children) : count++));
+  walk(props.workspace?.tree ?? []);
+  return count;
+});
 const visibleTree = computed(() => {
   const tree = props.workspace?.tree ?? [];
   return words.value.length ? filter(tree, words.value) : tree;
@@ -283,12 +291,14 @@ function confirm() {
       />
       <nav @dragover="onDragOverEmpty" @drop="onDropOnEmpty">
         <TreeView
+          :key="workspace.root"
           :nodes="visibleTree"
           :selected-id="selectedId"
           :folder-id="folderId"
           :dirty="dirty"
           :expand-all="words.length > 0"
           :organizable="words.length === 0"
+          :start-closed="requestCount > BIG_COLLECTION"
           @select="emit('select', $event)"
           @folder="emit('folder', $event)"
           @menu="openMenu"

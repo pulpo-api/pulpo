@@ -15,6 +15,7 @@ use crate::http::{
 };
 use crate::{HttpMethod, Protocol};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fmt;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -1229,11 +1230,27 @@ fn load_dir(root: &Path, dir: &Path) -> Result<Vec<TreeNode>, CollectionError> {
         .map_err(|e| io_error(dir, e))?;
     entries.sort_by_key(|e| order_key(&e.file_name().to_string_lossy()));
 
-    let mut nodes = Vec::new();
+    // The listing says which files exist: no opening of scripts that are not there (each
+    // failed open costs on Windows, where the antivirus looks at it too).
+    let names: HashSet<String> = entries
+        .iter()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    // Requests are read in parallel, folders in order; then all go back in place.
+    enum Slot {
+        Ready(Box<TreeNode>),
+        Request(PathBuf),
+    }
+    let mut slots = Vec::new();
     for entry in entries {
         let path = entry.path();
         let file_name = entry.file_name().to_string_lossy().into_owned();
-        if path.is_dir() {
+        // The listing already knows the type (no extra call per entry on Windows).
+        let is_dir = entry
+            .file_type()
+            .map(|t| t.is_dir())
+            .unwrap_or_else(|_| path.is_dir());
+        if is_dir {
             if file_name.starts_with('.')
                 || SKIPPED_DIRS.contains(&file_name.as_str())
                 || file_name.ends_with(crate::examples::EXAMPLES_SUFFIX)
@@ -1244,32 +1261,93 @@ fn load_dir(root: &Path, dir: &Path) -> Result<Vec<TreeNode>, CollectionError> {
             let children = load_dir(root, &path)?;
             // A directory with no `_folder.yaml` and no requests is not part of the
             // collection (an `api/` with the contracts, `docs/`…).
-            if !folder_file.is_file() && children.is_empty() {
+            let has_folder_file = folder_file.is_file();
+            if !has_folder_file && children.is_empty() {
                 continue;
             }
-            let (name, auth, settings, headers) = if folder_file.is_file() {
+            let (name, auth, settings, headers) = if has_folder_file {
                 let folder: FolderFileV1 = parse_yaml(&folder_file)?;
                 check_version(folder.version, &folder_file)?;
                 (folder.name, folder.auth, folder.settings, folder.headers)
             } else {
                 (file_name.clone(), None, Settings::default(), Vec::new())
             };
-            nodes.push(TreeNode::Folder {
+            slots.push(Slot::Ready(Box::new(TreeNode::Folder {
                 id: relative_id(root, &path),
                 name,
                 children,
                 auth,
                 settings,
                 headers,
-            });
+            })));
         } else if file_name.ends_with(REQUEST_SUFFIX) {
-            nodes.push(TreeNode::Request(load_request_file(root, &path)?));
+            slots.push(Slot::Request(path));
         }
+    }
+    let paths: Vec<&PathBuf> = slots
+        .iter()
+        .filter_map(|s| match s {
+            Slot::Request(p) => Some(p),
+            Slot::Ready(_) => None,
+        })
+        .collect();
+    let mut loaded = load_requests(root, &paths, &names).into_iter();
+    let mut nodes = Vec::with_capacity(slots.len());
+    for slot in slots {
+        nodes.push(match slot {
+            Slot::Ready(node) => *node,
+            Slot::Request(_) => TreeNode::Request(loaded.next().expect("one per request")?),
+        });
     }
     Ok(nodes)
 }
 
+/// The requests of one folder, read on a few threads when there are many; in order.
+fn load_requests(
+    root: &Path,
+    paths: &[&PathBuf],
+    names: &HashSet<String>,
+) -> Vec<Result<RequestEntry, CollectionError>> {
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(8);
+    if paths.len() < 16 || threads < 2 {
+        return paths
+            .iter()
+            .map(|p| load_request_in(root, p, Some(names)))
+            .collect();
+    }
+    let chunk = paths.len().div_ceil(threads);
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = paths
+            .chunks(chunk)
+            .map(|part| {
+                scope.spawn(move || {
+                    part.iter()
+                        .map(|p| load_request_in(root, p, Some(names)))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|w| w.join().unwrap_or_default())
+            .collect()
+    })
+}
+
 fn load_request_file(root: &Path, path: &Path) -> Result<RequestEntry, CollectionError> {
+    load_request_in(root, path, None)
+}
+
+/// Reads a request; `names` (the files of its folder, when known) skips scripts that are
+/// not there instead of trying to open them.
+fn load_request_in(
+    root: &Path,
+    path: &Path,
+    names: Option<&HashSet<String>>,
+) -> Result<RequestEntry, CollectionError> {
     let file: RequestFileV1 = parse_yaml(path)?;
     check_version(file.version, path)?;
     let method = match (file.protocol, file.method) {
@@ -1384,7 +1462,27 @@ fn load_request_file(root: &Path, path: &Path) -> Result<RequestEntry, Collectio
             socketio: file.socketio,
             mqtt: file.mqtt,
         },
-        scripts: read_scripts(path, &stem_of(path))?,
+        scripts: match names {
+            None => read_scripts(path, &stem_of(path))?,
+            Some(names) => {
+                let stem = stem_of(path);
+                let read = |phase: &str| -> Result<String, CollectionError> {
+                    let script = script_path(path, &stem, phase);
+                    let known = script
+                        .file_name()
+                        .is_some_and(|n| names.contains(n.to_string_lossy().as_ref()));
+                    if known {
+                        read_script(&script)
+                    } else {
+                        Ok(String::new())
+                    }
+                };
+                Scripts {
+                    pre: read("pre")?,
+                    test: read("test")?,
+                }
+            }
+        },
         datasets: file.datasets.into_iter().map(Dataset::from).collect(),
     })
 }
@@ -1636,6 +1734,40 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         init_workspace(dir.path(), "Demo").unwrap();
         dir
+    }
+
+    #[test]
+    fn loads_a_big_folder_in_order_with_its_scripts() {
+        let ws = workspace();
+        let folder = create_folder(ws.path(), "", "Many").unwrap();
+        let mut ids = Vec::new();
+        for i in 0..40 {
+            let mut entry = create_request(ws.path(), &folder, &format!("Request {i:02}")).unwrap();
+            if i % 3 == 0 {
+                entry.scripts.test = format!("pm.test('r{i}', () => {{}});");
+            }
+            if i % 7 == 0 {
+                entry.scripts.pre = format!("// pre {i}");
+            }
+            save_request(ws.path(), &entry).unwrap();
+            ids.push(entry.id);
+        }
+        let loaded = load_workspace(ws.path()).unwrap();
+        let TreeNode::Folder { children, .. } = &loaded.tree[0] else {
+            panic!()
+        };
+        assert_eq!(children.len(), 40);
+        for (i, node) in children.iter().enumerate() {
+            let TreeNode::Request(entry) = node else {
+                panic!()
+            };
+            assert_eq!(entry.id, ids[i], "same order as the files");
+            assert_eq!(entry.scripts.test.is_empty(), i % 3 != 0, "{}", entry.id);
+            assert_eq!(entry.scripts.pre.is_empty(), i % 7 != 0, "{}", entry.id);
+        }
+        // Read alone, a request still finds its scripts.
+        let one = load_request(ws.path(), &ids[21]).unwrap();
+        assert!(one.scripts.test.contains("r21") && one.scripts.pre.contains("pre 21"));
     }
 
     fn sample(id: &str) -> RequestEntry {

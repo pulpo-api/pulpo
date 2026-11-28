@@ -23,6 +23,8 @@ const props = defineProps<{
   expandAll?: boolean;
   /** Drag and drop is off while the tree is filtered: you would not see where things go. */
   organizable?: boolean;
+  /** Big collections start with their folders closed (only the open request's is shown). */
+  startClosed?: boolean;
 }>();
 const emit = defineEmits<{
   select: [entry: RequestEntry];
@@ -32,7 +34,23 @@ const emit = defineEmits<{
   drop: [id: string, targetId: string, position: DropPosition];
 }>();
 
-const collapsed = ref(new Set<string>());
+const collapsed = ref(
+  new Set<string>(
+    props.startClosed
+      ? props.nodes.filter((n) => n.type === "folder" && !within(props.selectedId, n.id)).map((n) => n.id)
+      : [],
+  ),
+);
+
+// A request opened from search, the palette or a link shows up: its folder opens.
+watch(
+  () => props.selectedId,
+  (id) => {
+    for (const n of props.nodes) {
+      if (n.type === "folder" && collapsed.value.has(n.id) && id && within(id, n.id)) collapsed.value.delete(n.id);
+    }
+  },
+);
 
 function toggle(id: string) {
   if (collapsed.value.has(id)) collapsed.value.delete(id);
@@ -195,6 +213,7 @@ function hintClass(node: TreeNode) {
         :depth="(depth ?? 0) + 1"
         :expand-all="expandAll"
         :organizable="organizable"
+        :start-closed="startClosed"
         @select="emit('select', $event)"
         @folder="emit('folder', $event)"
         @menu="(n, x, y) => emit('menu', n, x, y)"

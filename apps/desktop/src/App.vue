@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch, watchEffect } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch, watchEffect, type ComputedRef } from "vue";
 import { varContext } from "./varContext";
 import Sidebar from "./components/Sidebar.vue";
 import RequestEditor from "./components/RequestEditor.vue";
@@ -682,7 +682,25 @@ function openFromTokens(id: string) {
   showTokens.value = false;
   select(toEntry(node));
 }
-const dirty = computed(() => new Set(requests.value.filter((n) => saved.get(n.id) !== snapshot(n)).map((n) => n.id)));
+/** Whether one request differs from its file, cached per request: an edit only
+ * recomputes the request it touched, not every request of a big collection. */
+const nodeDirty = new WeakMap<RequestNode, ComputedRef<boolean>>();
+function isDirty(node: RequestNode): boolean {
+  let flag = nodeDirty.get(node);
+  if (!flag) {
+    flag = computed(() => saved.get(node.id) !== snapshot(node));
+    nodeDirty.set(node, flag);
+  }
+  return flag.value;
+}
+/** The same Set while nothing changes, so views that take it do not render again. */
+let lastDirty = new Set<string>();
+const dirty = computed(() => {
+  const next = new Set(requests.value.filter(isDirty).map((n) => n.id));
+  if (next.size === lastDirty.size && [...next].every((id) => lastDirty.has(id))) return lastDirty;
+  lastDirty = next;
+  return next;
+});
 const result = computed<Result>(() => {
   const id = selectedId.value;
   if (sending.has(id)) return { ...EMPTY, sending: true };
