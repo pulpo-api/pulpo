@@ -1444,7 +1444,7 @@ onBeforeUnmount(() => {
       />
     </main>
 
-    <main v-if="workspace && selected && editingFolder === null && runnerFolder === null && flowView === null">
+    <main v-if="workspace && selected && editingFolder === null && runnerFolder === null && flowView === null" class="has-rail">
       <nav class="tabbar">
         <div class="tabs-scroll">
         <button
@@ -1468,15 +1468,11 @@ onBeforeUnmount(() => {
         </div>
         <div class="bar-right">
           <label class="env-pill" :title="$t('Environment used to resolve variables')">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18M3 12h18M12 3c3.2 3 3.2 15 0 18M12 3c-3.2 3-3.2 15 0 18" /></svg>
             <select v-model="activeEnvId" :aria-label="$t('Environment used to resolve variables')">
               <option value="">{{ $t("No environment") }}</option>
               <option v-for="env in environments" :key="env.id" :value="env.id">{{ env.name }}</option>
             </select>
           </label>
-          <button class="icon-btn" :title="$t('Manage environments')" @click="showEnvironments = true">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12s3.5-6.5 9.5-6.5s9.5 6.5 9.5 6.5s-3.5 6.5-9.5 6.5S2.5 12 2.5 12zM12 9.2a2.8 2.8 0 1 0 0 5.6a2.8 2.8 0 1 0 0-5.6" /></svg>
-          </button>
           <MenuButton :title="$t('Settings')">
             <template #button>
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3a1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5a1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8a1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1a1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5a1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" /></svg>
@@ -1528,33 +1524,33 @@ onBeforeUnmount(() => {
             <option v-for="d in selected.datasets" :key="d.name" :value="d.name">◆ {{ d.description ? `${d.name} · ${d.description}` : d.name }}</option>
           </select>
           <span v-if="notice" class="notice" role="status">{{ notice }}</span>
-          <button
-            class="save-btn"
-            :class="{ pending: dirty.has(selected.id) }"
-            :disabled="!dirty.has(selected.id)"
-            :title="$t('Ctrl+S')"
-            @click="save()"
-          >
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h11l3 3v15H5zM8 3v5h7V3M8 21v-7h8v7" /></svg>
-            {{ dirty.has(selected.id) ? $t("Save") : $t("Saved") }}
-          </button>
-          <button class="icon-btn" :title="$t('Show as code: curl, fetch, Python, Java, Go, C#…')" @click="showCode = true">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 6.5 3 12l5.5 5.5M15.5 6.5 21 12l-5.5 5.5" /></svg>
-          </button>
+          <div class="save-group" :class="{ pending: dirty.has(selected.id) }">
+            <button class="save-btn" :disabled="!dirty.has(selected.id)" :title="$t('Ctrl+S')" @click="save()">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h11l3 3v15H5zM8 3v5h7V3M8 21v-7h8v7" /></svg>
+              {{ dirty.has(selected.id) ? $t("Save") : $t("Saved") }}
+            </button>
+            <MenuButton class="save-more" :title="$t('More ways to save')">
+              <template #button>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10l5 5l5-5" /></svg>
+              </template>
+              <template #default="{ close }">
+                <button class="menu-item" :disabled="!dirty.has(selected.id)" @click="close(); save()">
+                  {{ $t("Save") }} <kbd>Ctrl+S</kbd>
+                </button>
+                <button class="menu-item" @click="close(); duplicateNode(selected.id)">{{ $t("Save a copy") }}</button>
+              </template>
+            </MenuButton>
+          </div>
           <MenuButton :title="$t('More')">
             <template #button>
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h.01M12 12h.01M19 12h.01" style="stroke-width: 3" /></svg>
             </template>
             <template #default="{ close }">
-              <button class="menu-item" @click="close(); showCookies = true">
-                <span>🍪</span> {{ $t("Cookies of this environment") }}
-              </button>
-              <button class="menu-item" @click="close(); showTokens = true">
-                <span>🔑</span> {{ $t("OAuth 2.0 tokens of this environment") }}
-              </button>
+              <button class="menu-item" @click="close(); copyLink(selected.id)">{{ $t("Copy link (pulpo://)") }}</button>
+              <button class="menu-item" @click="close(); duplicateNode(selected.id)">{{ $t("Duplicate") }}</button>
               <span class="menu-sep"></span>
               <button class="menu-item danger" @click="confirmDelete ? (close(), deleteSelected()) : deleteSelected()">
-                <span>🗑</span> {{ confirmDelete ? $t("Click again to delete") : $t("Delete") }}
+                {{ confirmDelete ? $t("Click again to delete") : $t("Delete") }}
               </button>
             </template>
           </MenuButton>
@@ -1582,6 +1578,7 @@ onBeforeUnmount(() => {
         :environment-id="activeEnvId"
         @send="send"
         @save="save()"
+        @cookies="showCookies = true"
       />
 
       <MqttPanel
@@ -1640,6 +1637,32 @@ onBeforeUnmount(() => {
         <span class="muted">{{ selected.id }}</span>
       </footer>
     </main>
+    <aside v-if="workspace && selected && editingFolder === null && runnerFolder === null && flowView === null" class="right-rail">
+      <button class="icon-btn" :title="$t('Environment variables at a glance')" @click="showEnvironments = true">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12s3.5-6.5 9.5-6.5s9.5 6.5 9.5 6.5s-3.5 6.5-9.5 6.5S2.5 12 2.5 12zM12 9.2a2.8 2.8 0 1 0 0 5.6a2.8 2.8 0 1 0 0-5.6" /></svg>
+      </button>
+      <span class="rail-rule"></span>
+      <button class="icon-btn" :title="$t('Show as code: curl, fetch, Python, Java, Go, C#…')" @click="showCode = true">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 6.5 3 12l5.5 5.5M15.5 6.5 21 12l-5.5 5.5" /></svg>
+      </button>
+      <button class="icon-btn" :title="$t('Cookies of this environment')" @click="showCookies = true">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 1 0 9 9a3 3 0 0 1-3.5-3.5A3 3 0 0 1 14 5a2 2 0 0 1-2-2zM8.5 10h.01M14 14.5h.01M9 15.5h.01M16.5 11h.01" /></svg>
+      </button>
+      <button class="icon-btn" :title="$t('OAuth 2.0 tokens of this environment')" @click="showTokens = true">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 11a4 4 0 1 0 0 8a4 4 0 1 0 0-8M10.8 12.2 20 3M17 6l2.5 2.5M14.5 8.5l2 2" /></svg>
+      </button>
+      <MenuButton :title="$t('Request details')">
+        <template #button>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18M12 11v5M12 8h.01" /></svg>
+        </template>
+        <template #default="{ close }">
+          <span class="menu-row">{{ $t("Request details") }}</span>
+          <span class="menu-row mono">{{ selected.id }}</span>
+          <span class="menu-sep"></span>
+          <button class="menu-item" @click="close(); copyLink(selected.id)">{{ $t("Copy link (pulpo://)") }}</button>
+        </template>
+      </MenuButton>
+    </aside>
 
     <CommandPalette
       v-if="showPalette"
@@ -1988,27 +2011,18 @@ main {
 .env-pill {
   display: flex;
   align-items: center;
-  gap: 6px;
   height: 32px;
-  padding: 0 4px 0 10px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--surface);
-  color: var(--muted);
+  padding: 0 4px;
+  border-left: 1px solid var(--border);
+  border-right: 1px solid var(--border);
   cursor: pointer;
 }
 .env-pill:hover {
-  border-color: var(--muted);
-}
-.env-pill svg {
-  width: 16px;
-  height: 16px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.7;
+  background: var(--surface);
 }
 .env-pill select {
-  max-width: 170px;
+  min-width: 170px;
+  max-width: 220px;
   border: none;
   background: transparent;
   color: var(--text);
@@ -2019,15 +2033,31 @@ main {
 .env-pill select option {
   background: var(--surface);
 }
+.save-group {
+  display: inline-flex;
+  align-items: stretch;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.save-group.pending {
+  border-color: var(--accent);
+}
+.save-group :deep(.save-more .icon-btn) {
+  width: 28px;
+  border: none;
+  border-left: 1px solid var(--border);
+  border-radius: 0 8px 8px 0;
+}
 .save-btn {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   height: 32px;
   padding: 0 12px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--surface);
+  border: none;
+  border-radius: 8px 0 0 8px;
+  background: none;
   cursor: pointer;
 }
 .save-btn svg {
@@ -2042,12 +2072,39 @@ main {
   color: var(--muted);
   cursor: default;
 }
-.save-btn.pending {
-  border-color: var(--accent);
+.save-group.pending .save-btn {
   color: var(--accent);
 }
-.save-btn.pending:hover {
+.save-group.pending .save-btn:hover {
   background: var(--accent-soft);
+}
+main.has-rail {
+  padding-right: 66px;
+}
+.right-rail {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 48px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding-top: 10px;
+  border-left: 1px solid var(--border);
+  background: var(--bg);
+  z-index: 5;
+}
+.rail-rule {
+  width: 24px;
+  height: 1px;
+  margin: 4px 0;
+  background: var(--border);
+}
+.mono {
+  font-family: var(--mono, monospace);
+  color: var(--text);
 }
 .tab {
   display: flex;

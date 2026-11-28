@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import MenuButton from "./MenuButton.vue";
 import { t } from "../i18n";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import type { HttpResponse, SendError } from "../core";
@@ -442,18 +443,30 @@ const errorTitle: Record<SendError["kind"], string> = {
           <button :class="{ on: view === 'raw' }" @click="view = 'raw'">{{ $t("Raw") }}</button>
           <button v-if="kind" :class="{ on: view === 'preview' }" @click="view = 'preview'">{{ $t("Preview") }}</button>
           <span class="saved" :title="saved">{{ saved }}</span>
+          <MenuButton class="save-response" :title="$t('Save the response')">
+            <template #button>
+              {{ $t("Save the response") }}
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10l5 5l5-5" /></svg>
+            </template>
+            <template #default="{ close }">
+              <button class="menu-item" :title="$t('Save the body to a file')" @click="close(); saveBody()">{{ $t("Save to a file") }}</button>
+              <button class="menu-item" :title="$t('Keep this response next to the request (Examples tab)')" @click="close(); emit('saveExample', response!)">
+                {{ $t("Save as example") }}
+              </button>
+            </template>
+          </MenuButton>
+          <span class="views-rule"></span>
+          <button class="icon-btn" :title="$t('Copy the response')" :aria-label="$t('Copy the response')" @click="copyBody">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 9h11v11H9zM5 15H4V4h11v1" /></svg>
+          </button>
           <button
             v-if="view !== 'preview' && !(kind && kind !== 'html')"
-            class="save"
+            class="icon-btn"
             :title="$t('Find in the body (Ctrl+F inside it)')"
+            :aria-label="$t('Find')"
             @click="bodyEditor?.openSearch()"
           >
-            {{ $t("Find") }}
-          </button>
-          <button class="save copy" :title="$t('Copy the response')" @click="copyBody">⧉ {{ $t("Copy") }}</button>
-          <button class="save" :title="$t('Save the body to a file')" @click="saveBody">{{ $t("Save") }}</button>
-          <button class="save" :title="$t('Keep this response next to the request (Examples tab)')" @click="emit('saveExample', response)">
-            {{ $t("Save as example") }}
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.5 4a6.5 6.5 0 1 0 0 13a6.5 6.5 0 1 0 0-13M15.5 15.5 20 20" /></svg>
           </button>
         </div>
         <div v-if="isJson && view !== 'preview'" class="filter">
@@ -996,5 +1009,23 @@ const errorTitle: Record<SendError["kind"], string> = {
 .diff .lines {
   margin: 0;
   white-space: pre-wrap;
+}
+.save-response :deep(.icon-btn) {
+  width: auto;
+  gap: 4px;
+  padding: 0 8px;
+  display: inline-flex;
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
+}
+.save-response :deep(.icon-btn svg) {
+  width: 16px;
+  height: 16px;
+}
+.views-rule {
+  width: 1px;
+  height: 20px;
+  background: var(--border);
 }
 </style>

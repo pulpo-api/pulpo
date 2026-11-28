@@ -36,7 +36,7 @@ const props = defineProps<{
   /** For OAuth 2.0 tokens; "" = no environment. */
   environmentId: string;
 }>();
-const emit = defineEmits<{ send: []; save: [] }>();
+const emit = defineEmits<{ send: []; save: []; cookies: [] }>();
 /** Named sets of values for flows (B11.4). */
 const datasets = defineModel<Dataset[] | undefined>("datasets");
 
@@ -201,7 +201,7 @@ const inheritedCount = computed(
       >
         SSE
       </button>
-      <button v-if="!websocket && !stream && !socketio && !mqtt" class="send" :disabled="sending || !supported" @click="emit('send')">
+      <button v-if="!websocket && !stream && !socketio && !mqtt" class="send" :disabled="sending || !supported" :title="$t('Ctrl ↵ to send')" @click="emit('send')">
         {{ sending ? $t("Sending…") : $t("Send") }}
       </button>
     </div>
@@ -253,7 +253,7 @@ const inheritedCount = computed(
         {{ $t("Data") }} <span v-if="datasets?.length" class="count">{{ datasets.length }}</span>
       </button>
       <span class="spacer"></span>
-      <span class="kbd">{{ $t("Ctrl ↵ to send") }}</span>
+      <button class="cookies-link" :title="$t('Cookies of this environment')" @click="emit('cookies')">{{ $t("Cookies") }}</button>
     </div>
 
     <ParamsEditor v-if="tab === 'params'" :request="request" />
@@ -634,5 +634,16 @@ textarea:focus,
 }
 .hint-inline {
   opacity: 0.8;
+}
+.cookies-link.cookies-link {
+  border: none;
+  background: none;
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.cookies-link.cookies-link:hover {
+  text-decoration: underline;
 }
 </style>
