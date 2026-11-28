@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 /// Git Credential Manager reads it as "never ask", even with its own window or the
 /// browser, so a sign-in the person asked for must not carry it.
 fn git(interactive: bool) -> Command {
-    let mut command = Command::new("git");
+    let mut command = crate::process::command("git");
     command.env("LC_ALL", "C");
     if interactive {
         command

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use crate::git_accounts::GitAuth;
 
@@ -18,7 +18,7 @@ pub fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
 /// Runs git in `dir` as `auth`'s account for this one command (see `GitAuth`), or with
 /// git's own credentials when `None`. Commits made this way carry the account's name.
 pub fn git_as(dir: &Path, args: &[&str], auth: Option<&GitAuth>) -> Result<String, String> {
-    let mut command = Command::new("git");
+    let mut command = crate::process::command("git");
     if let Some(auth) = auth {
         let remote = remote_url(dir);
         let (config, env) = auth.git_config(remote.as_deref());
@@ -109,7 +109,7 @@ pub fn snapshot(dir: &Path, git_ref: &str) -> Result<Snapshot, String> {
     let snapshot = Snapshot { dir: target };
 
     // One `git cat-file --batch` for every file, fed from another thread.
-    let mut child = Command::new("git")
+    let mut child = crate::process::command("git")
         .args(["cat-file", "--batch"])
         .current_dir(dir)
         .stdin(Stdio::piped())
@@ -396,7 +396,7 @@ pub(crate) mod tests {
     fn git_asks_pulpo_for_the_account_token_and_nothing_else() {
         let dir = repo();
         let (config, env) = account_auth().git_config(None);
-        let mut child = Command::new("git")
+        let mut child = std::process::Command::new("git")
             .args(&config)
             .args(["credential", "fill"])
             .current_dir(dir.path())
