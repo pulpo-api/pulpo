@@ -8,6 +8,7 @@ mod bruno;
 mod common;
 mod curl;
 mod hoppscotch;
+pub(crate) use hoppscotch::har_entry;
 mod http_file;
 mod insomnia;
 mod openapi;

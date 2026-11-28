@@ -176,6 +176,16 @@ fn tools() -> Value {
             }, "required": ["id"] }
         },
         {
+            "name": "flow_from_har",
+            "description": "Turn a HAR capture (what a browser or an app did) into a new folder of requests and a flow that runs them in order. Values a response gave and a later request sent back (tokens, ids) become {{variables}} that the earlier step saves; captured responses become examples.",
+            "inputSchema": { "type": "object", "properties": {
+                "path": { "type": "string", "description": "The .har file, relative to the workspace or absolute." },
+                "text": { "type": "string", "description": "Or the HAR JSON itself." },
+                "name": { "type": "string", "description": "Name of the flow and its folder." },
+                "folder": { "type": "string", "description": "Folder id to put the new folder in; omit for the top level." }
+            }, "required": ["name"] }
+        },
+        {
             "name": "save_flow",
             "description": "Create or replace a flow. Steps reference requests by id (never copy them) or other flows, or pause with wait. save keeps response values (JSONPath; several matches make a list) as {{variables}} for later steps; expect checks the status. Any step can have if (a condition like \"{{role}} == admin\", ==, !=, >, <, >=, <=, contains, or just \"{{var}}\") and forEach (a list variable or \"a, b\") with as (the item variable). retry repeats a request until a condition holds; {{$status}} is the last status.",
             "inputSchema": { "type": "object", "properties": {
@@ -489,6 +499,36 @@ impl<'a> Server<'a> {
                     }
                 }
                 Ok(out)
+            }
+            "flow_from_har" => {
+                let name = arg(args, "name").ok_or("name is required")?;
+                let text = match (arg(args, "text"), arg(args, "path")) {
+                    (Some(text), _) => text.to_string(),
+                    (None, Some(path)) => {
+                        let path = self.root.join(path);
+                        std::fs::read_to_string(&path)
+                            .map_err(|e| format!("{}: {e}", path.display()))?
+                    }
+                    _ => return Err("pass path (a .har file) or text".into()),
+                };
+                let made = crate::har_flow::flow_from_har(
+                    &self.root,
+                    &text,
+                    name,
+                    arg(args, "folder").unwrap_or(""),
+                )?;
+                let mut out = format!(
+                    "Flow {} ({}) with {} requests in folder {}.\n",
+                    made.flow.name, made.flow.id, made.requests, made.folder_id
+                );
+                for link in made.links.iter().chain(&made.warnings) {
+                    out.push_str(&format!("- {link}\n"));
+                }
+                // Captured headers may carry live tokens: hide any secret the environments know.
+                let envs =
+                    environment::list_environments(&self.root, self.store).unwrap_or_default();
+                let secrets = envs.iter().flat_map(|e| self.secrets_of(&e.id)).collect();
+                Ok(mask_with(secrets, &out))
             }
             "run_flow" => {
                 let id = arg(args, "id").ok_or("id is required")?;
@@ -1438,7 +1478,7 @@ mod tests {
             .collect();
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0]["result"]["serverInfo"]["name"], "pulpo");
-        assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 20);
+        assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 21);
 
         // Create, list, read and run a request.
         let (text, error) = call(

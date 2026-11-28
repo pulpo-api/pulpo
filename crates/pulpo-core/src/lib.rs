@@ -29,6 +29,7 @@ pub mod git;
 pub mod graphql;
 pub mod graphql_sdl;
 pub mod grpc;
+pub mod har_flow;
 pub mod http;
 pub mod import;
 #[cfg(feature = "keychain")]

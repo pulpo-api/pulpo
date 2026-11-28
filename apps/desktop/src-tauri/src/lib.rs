@@ -1314,6 +1314,29 @@ async fn run_flow_each(
     .map_err(|e| e.to_string())?
 }
 
+/// A flow from a HAR file: a new folder with its API calls and a flow chaining them.
+#[tauri::command]
+fn flow_from_har(
+    root: String,
+    path: String,
+    name: Option<String>,
+    folder: Option<String>,
+) -> Result<pulpo_core::har_flow::HarFlow, String> {
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
+    let name = name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| {
+        Path::new(&path)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "From HAR".into())
+    });
+    pulpo_core::har_flow::flow_from_har(
+        Path::new(&root),
+        &text,
+        &name,
+        folder.as_deref().unwrap_or(""),
+    )
+}
+
 /// The pulpo:// link to a request.
 #[tauri::command]
 async fn request_link(root: String, request_id: String) -> Result<String, String> {
@@ -1635,6 +1658,7 @@ pub fn run() {
             flow_usage,
             run_flow,
             run_flow_each,
+            flow_from_har,
             scan_contracts,
             open_link,
             openapi_check,

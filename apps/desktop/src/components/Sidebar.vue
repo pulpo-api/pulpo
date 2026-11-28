@@ -53,6 +53,8 @@ const emit = defineEmits<{
   chat: [];
   openFlow: [id: string];
   newFlow: [name: string];
+  flowFromHar: [];
+  askFlow: [];
   addToFlow: [requestId: string];
   chainFolder: [folderId: string];
 }>();
@@ -295,7 +297,11 @@ function confirm() {
       <section v-if="persistent" class="flows" :aria-label="$t('Flows')">
         <h4>
           <span>{{ $t("Flows") }}</span>
-          <button class="icon" :title="$t('New flow: a feature told as a sequence of requests')" @click="startFlow">+</button>
+          <span class="flow-actions">
+            <button class="icon" :title="$t('New flow from a HAR capture: what the browser did, chained')" @click="emit('flowFromHar')">⤓</button>
+            <button class="icon" :title="$t('Ask your AI for a flow')" @click="emit('askFlow')">✦</button>
+            <button class="icon" :title="$t('New flow: a feature told as a sequence of requests')" @click="startFlow">+</button>
+          </span>
         </h4>
         <input
           v-if="newFlowName !== null"

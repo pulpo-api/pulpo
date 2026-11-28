@@ -41,6 +41,9 @@ pub struct CollectionDiff {
     pub folders: Vec<String>,
     /// Environments and their variables; one line each.
     pub environments: Vec<String>,
+    /// Flow steps this change breaks (a request they run is gone); one line each.
+    #[serde(default)]
+    pub broken_flows: Vec<String>,
 }
 
 impl CollectionDiff {
@@ -50,6 +53,7 @@ impl CollectionDiff {
             && self.changed.is_empty()
             && self.folders.is_empty()
             && self.environments.is_empty()
+            && self.broken_flows.is_empty()
     }
 }
 
@@ -353,7 +357,39 @@ pub fn compare(from: &Path, to: &Path) -> Result<CollectionDiff, String> {
                 .push(format!("environment {} removed", env.name));
         }
     }
+    // Flows the change breaks: steps whose request (or subflow) is gone now and was not before.
+    let was_broken = flow_problems(from);
+    for (flow, step, problem) in flow_problems(to) {
+        if was_broken
+            .iter()
+            .any(|(f, s, p)| *f == flow && *s == step && *p == problem)
+        {
+            continue;
+        }
+        let moved = diff
+            .changed
+            .iter()
+            .filter_map(|c| c.was.as_ref().map(|w| (w, &c.item)))
+            .find(|(w, _)| problem.contains(&w.id))
+            .map(|(_, now)| format!(" (it moved to {}: point the step there)", now.id))
+            .unwrap_or_default();
+        diff.broken_flows
+            .push(format!("flow {flow}, step {step}: {problem}{moved}"));
+    }
     Ok(diff)
+}
+
+/// Every step with a problem in the flows of a workspace: (flow name, step path, problem).
+fn flow_problems(root: &Path) -> Vec<(String, String, String)> {
+    let mut out = Vec::new();
+    for f in crate::flow::list_flows(root).unwrap_or_default() {
+        for node in crate::flow::plan(root, &f.id).unwrap_or_default() {
+            if let Some(problem) = node.problem {
+                out.push((f.name.clone(), node.path, problem));
+            }
+        }
+    }
+    out
 }
 
 /// Compares the workspace at `from` (a commit, branch or tag) with `to` (another one, or
@@ -414,6 +450,9 @@ pub fn to_text(diff: &CollectionDiff) -> String {
     for line in diff.folders.iter().chain(&diff.environments) {
         out.push_str(&format!("~ {line}\n"));
     }
+    for line in &diff.broken_flows {
+        out.push_str(&format!("! breaks {line}\n"));
+    }
     out
 }
 
@@ -462,6 +501,12 @@ pub fn to_markdown(diff: &CollectionDiff) -> String {
         out.push_str("\n### Folders and environments\n\n");
         for line in diff.folders.iter().chain(&diff.environments) {
             out.push_str(&format!("- {line}\n"));
+        }
+    }
+    if !diff.broken_flows.is_empty() {
+        out.push_str("\n### ⚠ Flows this change breaks\n\n");
+        for line in &diff.broken_flows {
+            out.push_str(&format!("- {}\n", line.replace('|', "\\|")));
         }
     }
     out
@@ -518,6 +563,21 @@ mod tests {
             HttpMethod::Get,
             "{{base}}/users/:id",
         );
+        crate::flow::save_flow(
+            &ws,
+            &crate::flow::Flow {
+                id: String::new(),
+                version: 1,
+                name: "Users".into(),
+                description: String::new(),
+                steps: vec![
+                    crate::flow::Step::request("01-users/01-list.pulpo.yaml"),
+                    crate::flow::Step::request("01-users/02-old.pulpo.yaml"),
+                    crate::flow::Step::request("01-users/03-get.pulpo.yaml"),
+                ],
+            },
+        )
+        .unwrap();
         git::git(&ws, &["add", "."]).unwrap();
         git::git(&ws, &["commit", "-q", "-m", "first"]).unwrap();
 
@@ -557,6 +617,17 @@ mod tests {
         );
 
         let diff = diff_refs(&ws, "HEAD", None).unwrap();
+        // The flow ran the deleted and the moved request: both steps break, and the moved
+        // one says where it went.
+        assert_eq!(diff.broken_flows.len(), 2, "{:#?}", diff.broken_flows);
+        assert!(diff.broken_flows[0].starts_with("flow Users, step 2:"));
+        assert!(
+            diff.broken_flows[1].contains("it moved to 02-admin/01-get.pulpo.yaml"),
+            "{}",
+            diff.broken_flows[1]
+        );
+        assert!(to_text(&diff).contains("! breaks flow Users, step 3"));
+        assert!(to_markdown(&diff).contains("Flows this change breaks"));
         assert_eq!(diff.added.len(), 1, "{diff:#?}");
         assert_eq!(diff.added[0].name, "Create user");
         assert_eq!(diff.removed.len(), 1);

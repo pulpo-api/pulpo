@@ -722,6 +722,15 @@ export interface LiveAction {
   id: string;
 }
 
+/** What "new flow from a HAR" made. */
+export interface HarFlow {
+  flow: Flow;
+  folderId: string;
+  requests: number;
+  links: string[];
+  warnings: string[];
+}
+
 /** One run of "run with each data set". */
 export interface EachRun {
   dataset: string;
@@ -757,6 +766,8 @@ export interface CollectionDiff {
   changed: { item: DiffItem; was: DiffItem | null; changes: string[] }[];
   folders: string[];
   environments: string[];
+  /** Flow steps this change breaks. */
+  brokenFlows?: string[];
 }
 
 export interface GitPanel {
@@ -995,6 +1006,10 @@ export interface WorkspaceBackend {
   runFlow?(root: string, id: string, environmentId: string, datasets?: Record<string, string>): Promise<FlowReport>;
   onFlowStep?(handler: (event: FlowStepEvent) => void): Promise<() => void>;
   /** Runs the flow once per data set of a step, all at once (one user per set). */
+  /** Desktop only: picks a .har file. */
+  pickHarFile?(): Promise<string | null>;
+  /** A new folder with a HAR's API calls and a flow chaining them. */
+  flowFromHar?(root: string, path: string, name?: string): Promise<HarFlow>;
   runFlowEach?(root: string, id: string, environmentId: string, datasets: Record<string, string>, step: string): Promise<EachRun[]>;
   /** Desktop only: the pulpo:// link to a request. */
   requestLink?(root: string, requestId: string): Promise<string>;
@@ -1240,6 +1255,16 @@ const tauriBackend: WorkspaceBackend = {
   flowUsage: (root) => invoke<Record<string, string[]>>("flow_usage", { root }),
   runFlow: (root, id, environmentId, datasets) =>
     invoke<FlowReport>("run_flow", { root, id, environmentId: environmentId || null, datasets: datasets ?? null }),
+  async pickHarFile() {
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    const picked = await open({
+      multiple: false,
+      title: "Choose a HAR capture (DevTools → Network → Save all as HAR)",
+      filters: [{ name: "HAR", extensions: ["har", "json"] }],
+    });
+    return typeof picked === "string" ? picked : null;
+  },
+  flowFromHar: (root, path, name) => invoke<HarFlow>("flow_from_har", { root, path, name: name ?? null, folder: null }),
   runFlowEach: (root, id, environmentId, datasets, step) =>
     invoke<EachRun[]>("run_flow_each", { root, id, environmentId: environmentId || null, datasets, step }),
   async onFlowStep(handler) {

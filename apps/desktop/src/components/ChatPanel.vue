@@ -9,6 +9,8 @@ const props = defineProps<{
   appState: () => unknown;
   /** A few lines about what is on screen, added to the AI's instructions. */
   context: () => string;
+  /** Text to start the message with (e.g. "Create a flow that…"). */
+  prefill?: string;
 }>();
 const emit = defineEmits<{ close: []; openRequest: [id: string]; openFlow: [id: string]; changed: [] }>();
 
@@ -50,6 +52,7 @@ function needsApproval(call: ChatToolCall): boolean {
     case "update_request":
     case "import_collection":
     case "save_flow":
+    case "flow_from_har":
       return true;
     case "chain_folder":
       return !!a.run || !!a.flowName;
@@ -111,7 +114,18 @@ async function saveKey(value: string) {
   }
 }
 
+watch(
+  () => props.prefill,
+  (text) => {
+    if (text) {
+      draft.value = text;
+      void nextTick(() => input.value?.focus());
+    }
+  },
+);
+
 onMounted(async () => {
+  if (props.prefill) draft.value = props.prefill;
   await refreshKey();
   if (!ready.value) showSettings.value = true;
   input.value?.focus();

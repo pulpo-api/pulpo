@@ -733,11 +733,14 @@ fn run_sync(args: &[String]) -> ExitCode {
 
 fn run_flow_command(args: &[String]) -> ExitCode {
     use pulpo_core::flow;
-    const USAGE: &str = "flow: expected ls, show <FLOW> or run <FLOW> [-w DIR] [-e ENV] [--data STEP=SET] [--each STEP] [--junit F] [--html F] [--summary F]";
+    const USAGE: &str = "flow: expected ls, show <FLOW>, run <FLOW> [-w DIR] [-e ENV] [--data STEP=SET] [--each STEP] [--junit F] [--html F] [--summary F], or from-har <FILE.har> --name NAME [--folder ID] [-w DIR]";
     let Some(action) = args.first() else {
         return usage_error(USAGE);
     };
     let mut target = String::new();
+    let mut raw_target = String::new();
+    let mut name: Option<String> = None;
+    let mut into_folder = String::new();
     let mut dir = PathBuf::from(".");
     let mut env_name: Option<String> = None;
     let mut outputs: Vec<(String, PathBuf)> = Vec::new();
@@ -764,11 +767,20 @@ fn run_flow_command(args: &[String]) -> ExitCode {
                 Some(step) => each = Some(step.trim().to_string()),
                 None => return usage_error("flow: --each needs a STEP, like 1"),
             },
+            "--name" => match rest.next() {
+                Some(n) => name = Some(n.clone()),
+                None => return usage_error("flow: --name needs a NAME"),
+            },
+            "--folder" => match rest.next() {
+                Some(f) => into_folder = f.replace('\\', "/").trim_matches('/').to_string(),
+                None => return usage_error("flow: --folder needs a folder ID"),
+            },
             flag @ ("--junit" | "--html" | "--summary") => match rest.next() {
                 Some(f) => outputs.push((flag.to_string(), PathBuf::from(f))),
                 None => return usage_error(&format!("flow: {flag} needs a FILE")),
             },
             other if !other.starts_with('-') && target.is_empty() => {
+                raw_target = other.to_string();
                 // Accept `agendar`, `agendar.flow.yaml` or `flows/agendar.flow.yaml`.
                 let name = other.replace('\\', "/");
                 let name = name.rsplit('/').next().unwrap_or(&name).to_string();
@@ -778,6 +790,37 @@ fn run_flow_command(args: &[String]) -> ExitCode {
         }
     }
     match action.as_str() {
+        "from-har" => {
+            if raw_target.is_empty() {
+                return usage_error("flow from-har: expected a FILE.har");
+            }
+            let text = match std::fs::read_to_string(&raw_target) {
+                Ok(text) => text,
+                Err(e) => return fail(format!("{raw_target}: {e}")),
+            };
+            let stem = Path::new(&raw_target)
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "From HAR".into());
+            let name = name.unwrap_or(stem);
+            match pulpo_core::har_flow::flow_from_har(&dir, &text, &name, &into_folder) {
+                Ok(made) => {
+                    println!(
+                        "Flow {} ({}): {} requests in folder {}",
+                        made.flow.name, made.flow.id, made.requests, made.folder_id
+                    );
+                    for link in &made.links {
+                        println!("  {link}");
+                    }
+                    for warning in &made.warnings {
+                        println!("  ! {warning}");
+                    }
+                    println!("Run it with: pulpo flow run {}", made.flow.id);
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(e),
+            }
+        }
         "ls" => match flow::list_flows(&dir) {
             Ok(flows) => {
                 if flows.is_empty() {

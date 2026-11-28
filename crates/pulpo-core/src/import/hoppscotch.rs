@@ -250,6 +250,74 @@ const SKIPPED_HEADERS: [&str; 6] = [
     "upgrade-insecure-requests",
 ];
 
+/// One HAR entry as a request: (name like `POST /orders`, request, host). `None` for an
+/// entry without a request or with an invalid URL.
+pub(crate) fn har_entry(
+    entry: &Value,
+    warnings: &mut Vec<String>,
+    cookies: &mut bool,
+) -> Option<(String, HttpRequest, String)> {
+    let req = entry.get("request")?;
+    let url = text(req.get("url"));
+    let Ok(parsed) = reqwest::Url::parse(&url) else {
+        warnings.push(format!("skipped an entry with an invalid URL: {url}"));
+        return None;
+    };
+    let at = format!("{} {}", text(req.get("method")), parsed.path());
+    let mut request = HttpRequest::new(method_of(&text(req.get("method")), warnings, &at), url);
+    for header in list(req.get("headers")) {
+        let name = text(header.get("name"));
+        let lower = name.to_ascii_lowercase();
+        if name.starts_with(':') || SKIPPED_HEADERS.contains(&lower.as_str()) {
+            *cookies |= lower == "cookie";
+            continue;
+        }
+        request
+            .headers
+            .push(Header::new(name, text(header.get("value"))));
+    }
+    if let Some(post) = req.get("postData") {
+        let mime = text(post.get("mimeType"));
+        let mime_base = mime
+            .split(';')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let params = list(post.get("params"));
+        if !params.is_empty()
+            && matches!(
+                mime_base.as_str(),
+                "application/x-www-form-urlencoded" | "multipart/form-data"
+            )
+        {
+            let multipart = mime_base == "multipart/form-data";
+            if multipart {
+                request
+                    .headers
+                    .retain(|h| !h.name.eq_ignore_ascii_case("content-type"));
+            }
+            let fields = params
+                .iter()
+                .map(|p| {
+                    let file = p.get("fileName").is_some();
+                    let value = if file {
+                        text(p.get("fileName"))
+                    } else {
+                        text(p.get("value"))
+                    };
+                    (text(p.get("name")), value, file, true)
+                })
+                .collect();
+            form_body(&mut request, multipart, fields, warnings, &at);
+        } else {
+            raw_body(&mut request, text(post.get("text")), Some(&mime_base));
+        }
+    }
+    let host = parsed.host_str().unwrap_or("requests").to_string();
+    Some((at, request, host))
+}
+
 pub(super) fn har(value: &Value) -> Result<ImportPlan, ImportError> {
     let mut warnings = Vec::new();
     let mut hosts: Vec<(String, Vec<ImportNode>)> = Vec::new();
@@ -263,67 +331,9 @@ pub(super) fn har(value: &Value) -> Result<ImportPlan, ImportError> {
                 continue;
             }
         }
-        let Some(req) = entry.get("request") else {
+        let Some((at, request, host)) = har_entry(entry, &mut warnings, &mut cookies) else {
             continue;
         };
-        let url = text(req.get("url"));
-        let Ok(parsed) = reqwest::Url::parse(&url) else {
-            warnings.push(format!("skipped an entry with an invalid URL: {url}"));
-            continue;
-        };
-        let at = format!("{} {}", text(req.get("method")), parsed.path());
-        let mut request =
-            HttpRequest::new(method_of(&text(req.get("method")), &mut warnings, &at), url);
-        for header in list(req.get("headers")) {
-            let name = text(header.get("name"));
-            let lower = name.to_ascii_lowercase();
-            if name.starts_with(':') || SKIPPED_HEADERS.contains(&lower.as_str()) {
-                cookies |= lower == "cookie";
-                continue;
-            }
-            request
-                .headers
-                .push(Header::new(name, text(header.get("value"))));
-        }
-        if let Some(post) = req.get("postData") {
-            let mime = text(post.get("mimeType"));
-            let mime_base = mime
-                .split(';')
-                .next()
-                .unwrap_or_default()
-                .trim()
-                .to_string();
-            let params = list(post.get("params"));
-            if !params.is_empty()
-                && matches!(
-                    mime_base.as_str(),
-                    "application/x-www-form-urlencoded" | "multipart/form-data"
-                )
-            {
-                let multipart = mime_base == "multipart/form-data";
-                if multipart {
-                    request
-                        .headers
-                        .retain(|h| !h.name.eq_ignore_ascii_case("content-type"));
-                }
-                let fields = params
-                    .iter()
-                    .map(|p| {
-                        let file = p.get("fileName").is_some();
-                        let value = if file {
-                            text(p.get("fileName"))
-                        } else {
-                            text(p.get("value"))
-                        };
-                        (text(p.get("name")), value, file, true)
-                    })
-                    .collect();
-                form_body(&mut request, multipart, fields, &mut warnings, &at);
-            } else {
-                raw_body(&mut request, text(post.get("text")), Some(&mime_base));
-            }
-        }
-        let host = parsed.host_str().unwrap_or("requests").to_string();
         let node = ImportNode::Request {
             name: at,
             request,

@@ -782,6 +782,31 @@ function screenState() {
 
 // ---- the chat with the user's own AI
 const showChat = ref(false);
+const chatPrefill = ref("");
+
+/** The flows' ✦: the chat opens with the start of the request. */
+function askFlow() {
+  chatPrefill.value = "";
+  showChat.value = true;
+  void nextTick(() => (chatPrefill.value = t("Create a flow that ")));
+}
+
+/** The flows' ⤓: a HAR capture becomes a folder of requests and a chained flow. */
+async function newFlowFromHar() {
+  const ws = workspace.value;
+  if (!ws || !backend.pickHarFile || !backend.flowFromHar) return;
+  const path = await backend.pickHarFile();
+  if (!path) return;
+  try {
+    const made = await backend.flowFromHar(ws.root, path);
+    await afterContracts();
+    openFlow(made.flow.id);
+    flash(t("Flow “{0}”: {1} requests, {2} values chained", { 0: made.flow.name, 1: made.requests, 2: made.links.length }));
+    if (made.warnings.length) problem.value = { kind: "io", message: made.warnings.join("\n") };
+  } catch (e) {
+    problem.value = { kind: "io", message: String(e) };
+  }
+}
 /** A few lines for the AI about what is on screen (it asks app_state for the rest). */
 function chatContext(): string {
   const state = screenState();
@@ -1214,6 +1239,8 @@ onBeforeUnmount(() => {
       :open-flow-id="flowView"
       @open-flow="openFlow"
       @new-flow="newFlow"
+      @flow-from-har="newFlowFromHar"
+      @ask-flow="askFlow"
       @add-to-flow="(id) => { addingToFlow = id; newFlowForStep = ''; }"
       @chain-folder="startChain"
       @rename="renameNode"
@@ -1569,6 +1596,7 @@ onBeforeUnmount(() => {
       :root="workspace.root"
       :app-state="screenState"
       :context="chatContext"
+      :prefill="chatPrefill"
       @close="showChat = false"
       @open-request="openRequestById"
       @changed="afterContracts"

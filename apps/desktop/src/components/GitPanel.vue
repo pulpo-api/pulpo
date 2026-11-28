@@ -30,7 +30,7 @@ const otherFiles = computed(() => panel.value?.status.files.length ?? 0);
 const changedCount = computed(() => {
   const c = changes.value;
   if (!c) return otherFiles.value;
-  return c.added.length + c.removed.length + c.changed.length + c.folders.length + c.environments.length;
+  return c.added.length + c.removed.length + c.changed.length + c.folders.length + c.environments.length + (c.brokenFlows?.length ?? 0);
 });
 const nothingToCommit = computed(() => (panel.value?.status.files.length ?? 0) === 0);
 
@@ -146,6 +146,10 @@ const blockedByUnsaved = computed(() =>
             <div v-for="(line, i) in [...changes.folders, ...changes.environments]" :key="`f${i}`" class="change">
               <span class="tag mod">{{ $t("changed") }}</span>
               <span>{{ line }}</span>
+            </div>
+            <div v-for="(line, i) in changes.brokenFlows ?? []" :key="`b${i}`" class="change">
+              <span class="tag del">{{ $t("breaks") }}</span>
+              <span>⚠ {{ line }}</span>
             </div>
           </template>
           <details v-if="otherFiles" class="files">

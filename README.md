@@ -534,6 +534,12 @@ steps:
 - Values a flow saves live only while it runs; the environment is not touched. Request scripts keep working as usual. The flow stops at the first failing step; a step whose `if` does not hold is skipped.
 - `pulpo flow ls`, `pulpo flow show <flow>` and `pulpo flow run <flow> -e Local --junit report.xml` for CI. Through `pulpo mcp` your AI can list, create and run flows too.
 
+### Record a flow instead of writing it
+
+- **From a HAR capture:** do the feature once in the browser, save the Network tab as HAR (DevTools → *Save all as HAR*) and press ⤓ next to *Flows* (or `pulpo flow from-har checkout.har --name Checkout`). The API calls, in order, become a folder of requests with their responses as examples, plus a flow. Values a response gave and a later request sent back become variables: the login's `access_token` turns into `{{accessToken}}` in the `Authorization` header of the next calls, the `id` of `POST /orders` into `{{orderId}}` in `GET /orders/{{orderId}}`, and the steps that produced them `save` them. What the client typed itself (an email it sent) stays as it was. Pages, images, scripts and CORS preflights are left out.
+- **By asking:** ✦ next to *Flows* opens the chat with *"Create a flow that…"*; your AI builds it from the requests you already have and asks before saving.
+- **When a change breaks a flow:** `pulpo diff` (and the git panel) says which flow steps run a request that is gone, and where it moved if it moved: `! breaks flow Checkout, step 2: no request … (it moved to …)`. The Markdown for a pull request has a *Flows this change breaks* section.
+
 ## Let your AI use the collection (MCP)
 
 `pulpo mcp` serves the collection to your AI assistant over the Model Context Protocol. It runs on your machine, on the files of the repo.
