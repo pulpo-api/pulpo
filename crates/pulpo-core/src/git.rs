@@ -384,6 +384,7 @@ pub(crate) mod tests {
             host: "github.com".into(),
             name: "Ana Company".into(),
             email: "ana@company.com".into(),
+            system: false,
         }
     }
 

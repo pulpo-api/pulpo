@@ -712,6 +712,17 @@ export interface GitAccount {
   name: string;
   email: string;
   gitUsername?: string;
+  /** Where its token lives: pasted (keychain), Git Credential Manager, or a code sign-in. */
+  source?: "keychain" | "credentialManager" | "oauth";
+}
+
+export interface GitDeviceStart {
+  deviceCode: string;
+  userCode: string;
+  verificationUri: string;
+  verificationUriComplete: string;
+  interval: number;
+  expiresIn: number;
 }
 
 export interface GitShared {
@@ -1126,6 +1137,11 @@ export interface WorkspaceBackend {
   gitAccounts?(): Promise<GitAccount[]>;
   gitAccountAdd?(provider: GitProvider, host: string, token: string, email: string | null, gitUsername: string | null): Promise<GitAccount>;
   gitAccountRemove?(id: string): Promise<void>;
+  gitCredentialManager?(): Promise<{ version: string; githubAccounts: string[] } | null>;
+  gitAccountConnect?(provider: GitProvider, host: string, username: string | null): Promise<GitAccount>;
+  gitDeviceAvailable?(): Promise<{ github: boolean; gitlab: boolean }>;
+  gitDeviceStart?(provider: GitProvider, host: string): Promise<GitDeviceStart>;
+  gitDevicePoll?(provider: GitProvider, host: string, deviceCode: string): Promise<{ state: "pending" | "slowDown" | "done"; account: GitAccount | null }>;
   gitWorkspaceAccount?(root: string): Promise<string | null>;
   gitSetWorkspaceAccount?(root: string, id: string | null): Promise<void>;
   gitAccountSuggest?(root: string): Promise<{ id: string; canPush: boolean | null; remote: string } | null>;
@@ -1413,6 +1429,12 @@ const tauriBackend: WorkspaceBackend = {
   gitAccountAdd: (provider, host, token, email, gitUsername) =>
     invoke<GitAccount>("git_account_add", { provider, host, token, email, gitUsername }),
   gitAccountRemove: (id) => invoke<void>("git_account_remove", { id }),
+  gitCredentialManager: () => invoke<{ version: string; githubAccounts: string[] } | null>("git_credential_manager"),
+  gitAccountConnect: (provider, host, username) => invoke<GitAccount>("git_account_connect", { provider, host, username }),
+  gitDeviceAvailable: () => invoke<{ github: boolean; gitlab: boolean }>("git_device_available"),
+  gitDeviceStart: (provider, host) => invoke<GitDeviceStart>("git_device_start", { provider, host }),
+  gitDevicePoll: (provider, host, deviceCode) =>
+    invoke<{ state: "pending" | "slowDown" | "done"; account: GitAccount | null }>("git_device_poll", { provider, host, deviceCode }),
   gitWorkspaceAccount: (root) => invoke<string | null>("git_workspace_account", { root }),
   gitSetWorkspaceAccount: (root, id) => invoke<void>("git_set_workspace_account", { root, id }),
   gitAccountSuggest: (root) => invoke<{ id: string; canPush: boolean | null; remote: string } | null>("git_account_suggest", { root }),

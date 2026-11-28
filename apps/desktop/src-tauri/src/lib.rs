@@ -1572,7 +1572,7 @@ async fn git_commit(
     root: String,
     message: String,
 ) -> Result<String, String> {
-    let auth = git_auth_for(&app, Path::new(&root))?;
+    let auth = git_auth_for(&app, Path::new(&root)).await?;
     blocking(move || pulpo_core::git::commit_as(Path::new(&root), &message, auth.as_ref())).await
 }
 
@@ -1583,13 +1583,13 @@ async fn git_switch(root: String, branch: String, create: bool) -> Result<(), St
 
 #[tauri::command]
 async fn git_pull(app: tauri::AppHandle, root: String) -> Result<String, String> {
-    let auth = git_auth_for(&app, Path::new(&root))?;
+    let auth = git_auth_for(&app, Path::new(&root)).await?;
     blocking(move || pulpo_core::git::pull_as(Path::new(&root), auth.as_ref())).await
 }
 
 #[tauri::command]
 async fn git_push(app: tauri::AppHandle, root: String) -> Result<String, String> {
-    let auth = git_auth_for(&app, Path::new(&root))?;
+    let auth = git_auth_for(&app, Path::new(&root)).await?;
     blocking(move || pulpo_core::git::push_as(Path::new(&root), auth.as_ref())).await
 }
 
@@ -1601,12 +1601,49 @@ fn config_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     app.path().app_config_dir().map_err(|e| e.to_string())
 }
 
-fn git_account(app: &tauri::AppHandle, id: &str) -> Result<(GitAccount, String), String> {
+async fn git_account(app: &tauri::AppHandle, id: &str) -> Result<(GitAccount, String), String> {
     use pulpo_core::environment::SecretStore;
     let account = git_accounts::load(&config_dir(app)?)
         .into_iter()
         .find(|a| a.id == id)
         .ok_or("that git account no longer exists: choose another one")?;
+    if account.source == git_accounts::TokenSource::CredentialManager {
+        let (_, token) =
+            pulpo_core::git_credential::fill(&account.host, Some(account.git_user()), false)
+                .map_err(|_| {
+                    format!(
+                        "Git Credential Manager no longer has {}: connect it again",
+                        account.label()
+                    )
+                })?;
+        return Ok((account, token));
+    }
+    if account.source == git_accounts::TokenSource::OAuth {
+        let stored = Keychain.get(&account.token_key())?.ok_or_else(|| {
+            format!(
+                "the sign-in of {} is not in the keychain: connect it again",
+                account.label()
+            )
+        })?;
+        let mut tokens: pulpo_core::git_device::Tokens =
+            serde_json::from_str(&stored).map_err(|e| e.to_string())?;
+        if tokens.expiring() {
+            let client_id = pulpo_core::git_device::client_id(account.provider)
+                .ok_or("Pulpo has no OAuth app for this provider")?;
+            tokens = pulpo_core::git_device::refresh(
+                account.provider,
+                &format!("https://{}", account.host),
+                &client_id,
+                &tokens,
+            )
+            .await?;
+            Keychain.set(
+                &account.token_key(),
+                &serde_json::to_string(&tokens).map_err(|e| e.to_string())?,
+            )?;
+        }
+        return Ok((account, tokens.access_token));
+    }
     let token = Keychain.get(&account.token_key())?.ok_or_else(|| {
         format!(
             "the token of {} is not in the keychain: add the account again",
@@ -1617,11 +1654,11 @@ fn git_account(app: &tauri::AppHandle, id: &str) -> Result<(GitAccount, String),
 }
 
 /// The account of this collection for git, if it has one (else git's own credentials).
-fn git_auth_for(app: &tauri::AppHandle, root: &Path) -> Result<Option<GitAuth>, String> {
+async fn git_auth_for(app: &tauri::AppHandle, root: &Path) -> Result<Option<GitAuth>, String> {
     match git_accounts::for_workspace(root) {
         None => Ok(None),
         Some(id) => {
-            let (account, token) = git_account(app, &id)?;
+            let (account, token) = git_account(app, &id).await?;
             Ok(Some(GitAuth::new(&account, token)))
         }
     }
@@ -1656,6 +1693,7 @@ async fn git_account_add(
         name: String::new(),
         email: email.unwrap_or_default(),
         git_username: git_username.unwrap_or_default(),
+        source: git_accounts::TokenSource::Keychain,
     };
     let mut account = git_accounts::identify(draft, token.trim()).await?;
     let dir = config_dir(&app)?;
@@ -1670,6 +1708,212 @@ async fn git_account_add(
     list.push(account.clone());
     git_accounts::save(&dir, &list)?;
     Ok(account)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CredentialManagerInfo {
+    version: String,
+    /// GitHub accounts it already keeps (github.com).
+    github_accounts: Vec<String>,
+}
+
+/// Whether Git Credential Manager is installed, and the GitHub accounts it keeps.
+#[tauri::command]
+async fn git_credential_manager() -> Result<Option<CredentialManagerInfo>, String> {
+    blocking(|| {
+        Ok(
+            pulpo_core::git_credential::manager_version().map(|version| CredentialManagerInfo {
+                version,
+                github_accounts: pulpo_core::git_credential::github_accounts("github.com"),
+            }),
+        )
+    })
+    .await
+}
+
+/// Adds an account through Git Credential Manager: one it already keeps, or a new one
+/// signed in with the browser (GitHub: its `github login`; others: its own sign-in).
+#[tauri::command]
+async fn git_account_connect(
+    app: tauri::AppHandle,
+    provider: git_accounts::GitProvider,
+    host: String,
+    username: Option<String>,
+) -> Result<GitAccount, String> {
+    use pulpo_core::environment::SecretStore;
+    use pulpo_core::git_credential as gcm;
+    let host = {
+        let h = git_accounts::clean_host(&host);
+        if h.is_empty() {
+            git_accounts::default_host(provider).to_string()
+        } else {
+            h
+        }
+    };
+    let wanted = username
+        .map(|u| u.trim().to_string())
+        .filter(|u| !u.is_empty());
+    let (git_user, token) = {
+        let host = host.clone();
+        blocking(move || {
+            if provider == git_accounts::GitProvider::Github {
+                let before = gcm::github_accounts(&host);
+                let known = wanted.as_ref().is_some_and(|u| before.contains(u));
+                if !known {
+                    gcm::github_login(&host, wanted.as_deref())?;
+                }
+                let after = gcm::github_accounts(&host);
+                let user = wanted
+                    .clone()
+                    .or_else(|| after.iter().find(|a| !before.contains(a)).cloned())
+                    .or_else(|| (after.len() == 1).then(|| after[0].clone()))
+                    .ok_or("the sign-in did not add a new account: if it was one you already had, pick it from the list")?;
+                gcm::fill(&host, Some(&user), false)
+            } else {
+                gcm::fill(&host, wanted.as_deref(), true)
+            }
+        })
+        .await?
+    };
+    let draft = GitAccount {
+        id: git_accounts::new_id(),
+        provider,
+        host: host.clone(),
+        login: String::new(),
+        name: String::new(),
+        email: String::new(),
+        git_username: git_user.clone(),
+        source: git_accounts::TokenSource::CredentialManager,
+    };
+    let mut account = git_accounts::identify(draft, &token).await?;
+    // Only now the Credential Manager keeps a credential it was asked for.
+    {
+        let (host, user, token) = (host.clone(), git_user.clone(), token.clone());
+        blocking(move || gcm::approve(&host, &user, &token)).await?;
+    }
+    let dir = config_dir(&app)?;
+    let mut list = git_accounts::load(&dir);
+    if let Some(same) = list.iter().find(|a| {
+        a.provider == account.provider && a.host == account.host && a.login == account.login
+    }) {
+        account.id = same.id.clone();
+        // It was pasted before: the Credential Manager keeps it from now on.
+        Keychain.delete(&git_accounts::token_key(&same.id))?;
+    }
+    list.retain(|a| a.id != account.id);
+    list.push(account.clone());
+    git_accounts::save(&dir, &list)?;
+    Ok(account)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DeviceAvailable {
+    github: bool,
+    gitlab: bool,
+}
+
+/// Which providers can sign in with a code (Pulpo has an OAuth app for them).
+#[tauri::command]
+fn git_device_available() -> DeviceAvailable {
+    DeviceAvailable {
+        github: pulpo_core::git_device::client_id(git_accounts::GitProvider::Github).is_some(),
+        gitlab: pulpo_core::git_device::client_id(git_accounts::GitProvider::Gitlab).is_some(),
+    }
+}
+
+fn device_base(provider: git_accounts::GitProvider, host: &str) -> (String, String) {
+    let h = git_accounts::clean_host(host);
+    let h = if h.is_empty() {
+        git_accounts::default_host(provider).to_string()
+    } else {
+        h
+    };
+    (format!("https://{h}"), h)
+}
+
+#[tauri::command]
+async fn git_device_start(
+    provider: git_accounts::GitProvider,
+    host: String,
+) -> Result<pulpo_core::git_device::DeviceStart, String> {
+    let client_id = pulpo_core::git_device::client_id(provider)
+        .ok_or("Pulpo has no OAuth app for this provider yet")?;
+    let (base, _) = device_base(provider, &host);
+    pulpo_core::git_device::start(provider, &base, &client_id).await
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DevicePoll {
+    /// `pending`, `slowDown` or `done`.
+    state: &'static str,
+    account: Option<GitAccount>,
+}
+
+/// Checks once whether the code was authorized; when it was, adds the account.
+#[tauri::command]
+async fn git_device_poll(
+    app: tauri::AppHandle,
+    provider: git_accounts::GitProvider,
+    host: String,
+    device_code: String,
+) -> Result<DevicePoll, String> {
+    use pulpo_core::environment::SecretStore;
+    use pulpo_core::git_device::Poll;
+    let client_id = pulpo_core::git_device::client_id(provider)
+        .ok_or("Pulpo has no OAuth app for this provider yet")?;
+    let (base, host) = device_base(provider, &host);
+    let tokens =
+        match pulpo_core::git_device::poll(provider, &base, &client_id, &device_code).await? {
+            Poll::Pending => {
+                return Ok(DevicePoll {
+                    state: "pending",
+                    account: None,
+                })
+            }
+            Poll::SlowDown => {
+                return Ok(DevicePoll {
+                    state: "slowDown",
+                    account: None,
+                })
+            }
+            Poll::Done(tokens) => tokens,
+        };
+    let draft = GitAccount {
+        id: git_accounts::new_id(),
+        provider,
+        host,
+        login: String::new(),
+        name: String::new(),
+        email: String::new(),
+        git_username: if provider == git_accounts::GitProvider::Gitlab {
+            "oauth2".into()
+        } else {
+            String::new()
+        },
+        source: git_accounts::TokenSource::OAuth,
+    };
+    let mut account = git_accounts::identify(draft, &tokens.access_token).await?;
+    let dir = config_dir(&app)?;
+    let mut list = git_accounts::load(&dir);
+    if let Some(same) = list.iter().find(|a| {
+        a.provider == account.provider && a.host == account.host && a.login == account.login
+    }) {
+        account.id = same.id.clone();
+    }
+    Keychain.set(
+        &account.token_key(),
+        &serde_json::to_string(&tokens).map_err(|e| e.to_string())?,
+    )?;
+    list.retain(|a| a.id != account.id);
+    list.push(account.clone());
+    git_accounts::save(&dir, &list)?;
+    Ok(DevicePoll {
+        state: "done",
+        account: Some(account),
+    })
 }
 
 #[tauri::command]
@@ -1707,7 +1951,6 @@ async fn git_account_suggest(
     app: tauri::AppHandle,
     root: String,
 ) -> Result<Option<AccountSuggestion>, String> {
-    use pulpo_core::environment::SecretStore;
     let Some(url) = pulpo_core::git::remote_url(Path::new(&root)) else {
         return Ok(None);
     };
@@ -1720,7 +1963,10 @@ async fn git_account_suggest(
         .collect();
     let mut best: Option<AccountSuggestion> = None;
     for account in candidates {
-        let token = Keychain.get(&account.token_key())?.unwrap_or_default();
+        let token = match git_account(&app, &account.id).await {
+            Ok((_, token)) => token,
+            Err(_) => String::new(),
+        };
         let can_push = if token.is_empty() {
             None
         } else {
@@ -1745,7 +1991,7 @@ async fn git_account_suggest(
 
 #[tauri::command]
 async fn git_shared(app: tauri::AppHandle, id: String) -> Result<git_accounts::Shared, String> {
-    let (account, token) = git_account(&app, &id)?;
+    let (account, token) = git_account(&app, &id).await?;
     git_accounts::shared(&account, &token).await
 }
 
@@ -1755,7 +2001,7 @@ async fn git_accept_invitation(
     id: String,
     invitation: u64,
 ) -> Result<(), String> {
-    let (account, token) = git_account(&app, &id)?;
+    let (account, token) = git_account(&app, &id).await?;
     git_accounts::accept_invitation(&account, &token, invitation).await
 }
 
@@ -1769,7 +2015,7 @@ async fn git_clone(
     parent: String,
     name: String,
 ) -> Result<String, String> {
-    let (account, token) = git_account(&app, &id)?;
+    let (account, token) = git_account(&app, &id).await?;
     let auth = GitAuth::new(&account, token);
     blocking(move || {
         let folder = pulpo_core::git::clone_as(Path::new(&parent), &name, &url, Some(&auth))?;
@@ -2033,6 +2279,11 @@ pub fn run() {
             git_accounts,
             git_account_add,
             git_account_remove,
+            git_credential_manager,
+            git_account_connect,
+            git_device_available,
+            git_device_start,
+            git_device_poll,
             git_workspace_account,
             git_set_workspace_account,
             git_account_suggest,

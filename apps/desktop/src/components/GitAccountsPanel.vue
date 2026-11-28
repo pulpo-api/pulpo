@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { t } from "../i18n";
-import { backend, type GitAccount, type GitProvider, type GitShared } from "../workspace";
+import { backend, type GitAccount, type GitDeviceStart, type GitProvider, type GitShared } from "../workspace";
 
 /** Git accounts (several per provider) and the repositories shared with each one. */
 const emit = defineEmits<{ close: []; opened: [root: string]; changed: [] }>();
@@ -66,6 +66,100 @@ async function load() {
   }
 }
 onMounted(load);
+
+// ---- sign in without a token: Git Credential Manager, or a code (device flow)
+const gcm = ref<{ version: string; githubAccounts: string[] } | null>(null);
+const device = ref({ github: false, gitlab: false });
+const otherUser = ref("");
+onMounted(async () => {
+  try {
+    gcm.value = (await backend.gitCredentialManager?.()) ?? null;
+    device.value = (await backend.gitDeviceAvailable?.()) ?? device.value;
+  } catch {
+    /* only the token then */
+  }
+});
+const isGithubCom = computed(() => form.value.provider === "github" && /^(https?:\/\/)?github\.com\/?$/i.test(form.value.host.trim() || "github.com"));
+/** Accounts the Credential Manager already keeps and Pulpo does not have yet. */
+const gcmAccounts = computed(() =>
+  isGithubCom.value ? (gcm.value?.githubAccounts ?? []).filter((u) => !accounts.value.some((a) => a.provider === "github" && a.login === u)) : [],
+);
+const canDevice = computed(() => (form.value.provider === "github" && device.value.github) || (form.value.provider === "gitlab" && device.value.gitlab));
+
+async function connect(username: string | null) {
+  busy.value = "browser";
+  problem.value = "";
+  try {
+    const f = form.value;
+    const account = await backend.gitAccountConnect!(f.provider, f.host, username);
+    adding.value = false;
+    otherUser.value = "";
+    await load();
+    note.value = t("Added {0}.", { 0: `${account.login} · ${account.host}` });
+    emit("changed");
+  } catch (e) {
+    problem.value = String(e);
+  }
+  busy.value = "";
+}
+
+const code = ref<GitDeviceStart | null>(null);
+let pollTimer: ReturnType<typeof setTimeout> | undefined;
+function stopCode() {
+  clearTimeout(pollTimer);
+  code.value = null;
+  if (busy.value === "code") busy.value = "";
+}
+onBeforeUnmount(stopCode);
+
+async function startCode() {
+  problem.value = "";
+  busy.value = "code";
+  try {
+    const f = form.value;
+    const started = await backend.gitDeviceStart!(f.provider, f.host);
+    code.value = started;
+    try {
+      await navigator.clipboard.writeText(started.userCode);
+    } catch {
+      /* they can read it */
+    }
+    openLink(started.verificationUriComplete || started.verificationUri);
+    const deadline = Date.now() + started.expiresIn * 1000;
+    let wait = started.interval;
+    const tick = async () => {
+      if (!code.value) return;
+      if (Date.now() > deadline) {
+        problem.value = t("The code expired: start again.");
+        stopCode();
+        return;
+      }
+      try {
+        const r = await backend.gitDevicePoll!(f.provider, f.host, started.deviceCode);
+        if (r.state === "done" && r.account) {
+          stopCode();
+          adding.value = false;
+          await load();
+          note.value = t("Added {0}.", { 0: `${r.account.login} · ${r.account.host}` });
+          emit("changed");
+          return;
+        }
+        if (r.state === "slowDown") wait += 5;
+        pollTimer = setTimeout(tick, wait * 1000);
+      } catch (e) {
+        problem.value = String(e);
+        stopCode();
+      }
+    };
+    pollTimer = setTimeout(tick, wait * 1000);
+  } catch (e) {
+    problem.value = String(e);
+    busy.value = "";
+  }
+}
+
+const sourceLabel = (a: GitAccount) =>
+  a.source === "credentialManager" ? t("Credential Manager") : a.source === "oauth" ? t("signed in with a code") : t("token");
 
 async function add() {
   busy.value = "add";
@@ -163,7 +257,7 @@ const sharedAccount = computed(() => accounts.value.find((a) => a.id === sharedO
         <div>
           <h2>{{ $t("Git accounts") }}</h2>
           <p class="sub">
-            {{ $t("Several accounts on GitHub, GitLab, Bitbucket or your company's server. Each collection chooses its own in the Git panel; tokens stay in your system keychain.") }}
+            {{ $t("Several accounts on GitHub, GitLab, Bitbucket or your company's server. Each collection chooses its own in the Git panel; sign-ins stay in Git Credential Manager or in your system keychain.") }}
           </p>
         </div>
         <button class="close-x" :title="$t('Close')" @click="emit('close')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg></button>
@@ -177,7 +271,7 @@ const sharedAccount = computed(() => accounts.value.find((a) => a.id === sharedO
             <span class="provider">{{ providerName(a.provider) }}</span>
             <span class="who">
               <span><b>{{ a.login }}</b> <span class="muted">· {{ a.host }}</span></span>
-              <span v-if="a.email" class="muted small">{{ a.name }} &lt;{{ a.email }}&gt;</span>
+              <span class="muted small"><template v-if="a.email">{{ a.name }} &lt;{{ a.email }}&gt; · </template>{{ sourceLabel(a) }}</span>
             </span>
             <button class="ghost small" :disabled="busy === 'shared'" @click="showShared(a.id)">{{ $t("Shared with me") }}</button>
             <button class="ghost small danger-text" @click="remove(a.id)">
@@ -204,6 +298,44 @@ const sharedAccount = computed(() => accounts.value.find((a) => a.id === sharedO
             {{ $t("Server") }}
             <input v-model="form.host" spellcheck="false" :placeholder="$t('e.g. gitlab.mycompany.com')" />
           </label>
+
+          <div v-if="code" class="code-box">
+            <p>{{ $t("Type this code on the page that just opened, and authorize Pulpo:") }}</p>
+            <strong class="user-code">{{ code.userCode }}</strong>
+            <p class="muted small">
+              {{ $t("Copied to the clipboard.") }}
+              <button type="button" class="link" @click="openLink(code.verificationUriComplete || code.verificationUri)">{{ code.verificationUri }}</button>
+            </p>
+            <p class="muted small">{{ $t("Waiting for the authorization…") }}</p>
+            <button type="button" class="ghost small" @click="stopCode">{{ $t("Cancel") }}</button>
+          </div>
+
+          <template v-else>
+            <div v-if="gcm || canDevice" class="ways">
+              <p class="way-title">{{ $t("Sign in with the browser") }}</p>
+              <template v-if="gcm">
+                <div v-if="gcmAccounts.length" class="known">
+                  <span class="muted small">{{ $t("Already in your Git Credential Manager:") }}</span>
+                  <button v-for="u in gcmAccounts" :key="u" type="button" class="ghost small" :disabled="!!busy" @click="connect(u)">
+                    {{ $t("Use {0}", { 0: u }) }}
+                  </button>
+                </div>
+                <span class="row-left">
+                  <button type="button" class="primary" :disabled="!!busy" @click="connect(otherUser.trim() || null)">
+                    {{ busy === "browser" ? $t("Waiting for the browser…") : $t("Connect with the browser") }}
+                  </button>
+                  <input v-model="otherUser" class="user" spellcheck="false" :placeholder="$t('user (optional)')" :aria-label="$t('User name to sign in with')" />
+                </span>
+                <p class="muted small">{{ $t("Through Git Credential Manager {0}, as git does on push: it keeps the sign-in and renews it.", { 0: gcm.version }) }}</p>
+              </template>
+              <span v-if="canDevice" class="row-left">
+                <button type="button" :class="gcm ? 'ghost' : 'primary'" :disabled="!!busy" @click="startCode">{{ $t("Connect with a code") }}</button>
+                <span class="muted small">{{ $t("Pulpo shows a code; you type it on the provider's page.") }}</span>
+              </span>
+              <p class="way-title">{{ $t("Or paste a token") }}</p>
+            </div>
+          </template>
+          <template v-if="!code">
           <label v-if="form.provider === 'bitbucket'">
             {{ $t("Atlassian e-mail") }}
             <input v-model="form.email" spellcheck="false" type="email" />
@@ -229,6 +361,7 @@ const sharedAccount = computed(() => accounts.value.find((a) => a.id === sharedO
               {{ busy === "add" ? $t("Checking…") : $t("Check and add") }}
             </button>
           </span>
+          </template>
         </form>
 
         <p v-if="note" class="ok small">{{ note }}</p>
@@ -375,6 +508,47 @@ h4 {
 }
 .picked {
   border-color: var(--accent);
+  color: var(--accent);
+}
+.ways {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.way-title {
+  margin: 6px 0 0;
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+}
+.known,
+.row-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.user {
+  width: 170px;
+}
+.code-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 14px;
+  border: 1px dashed var(--accent);
+  border-radius: 10px;
+  text-align: center;
+}
+.code-box p {
+  margin: 0;
+}
+.user-code {
+  font: 700 28px var(--mono, monospace);
+  letter-spacing: 0.15em;
   color: var(--accent);
 }
 .add-btn {

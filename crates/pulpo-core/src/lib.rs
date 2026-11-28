@@ -29,6 +29,8 @@ pub mod export;
 pub mod flow;
 pub mod git;
 pub mod git_accounts;
+pub mod git_credential;
+pub mod git_device;
 pub mod graphql;
 pub mod graphql_sdl;
 pub mod grpc;

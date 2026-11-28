@@ -26,7 +26,28 @@ pub enum GitProvider {
     Gitea,
 }
 
-/// One of the person's git accounts. Its token is in the keychain (`token_key`).
+/// Where an account's token lives.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TokenSource {
+    /// Pasted into Pulpo, kept in the OS keychain (`token_key`).
+    #[default]
+    Keychain,
+    /// Signed in with the browser through Git Credential Manager, which keeps (and
+    /// renews) it; Pulpo asks it each time.
+    CredentialManager,
+    /// Signed in with a code (OAuth device flow): the token pair is in the keychain as
+    /// JSON and renewed before it expires.
+    #[serde(rename = "oauth")]
+    OAuth,
+}
+
+fn is_keychain(source: &TokenSource) -> bool {
+    *source == TokenSource::Keychain
+}
+
+/// One of the person's git accounts. Its token is in the keychain (`token_key`) or in
+/// Git Credential Manager.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GitAccount {
@@ -44,9 +65,20 @@ pub struct GitAccount {
     /// The user name git sends with the token (Bitbucket's differs from the login).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub git_username: String,
+    #[serde(default, skip_serializing_if = "is_keychain")]
+    pub source: TokenSource,
 }
 
 impl GitAccount {
+    /// The user name git and the credential helpers know the account by.
+    pub fn git_user(&self) -> &str {
+        if self.git_username.trim().is_empty() {
+            &self.login
+        } else {
+            self.git_username.trim()
+        }
+    }
+
     pub fn token_key(&self) -> String {
         token_key(&self.id)
     }
@@ -251,21 +283,19 @@ pub struct GitAuth {
     pub host: String,
     pub name: String,
     pub email: String,
+    /// The token is the Credential Manager's: git asks it, for this user name.
+    pub system: bool,
 }
 
 impl GitAuth {
     pub fn new(account: &GitAccount, token: String) -> Self {
-        let username = if account.git_username.trim().is_empty() {
-            account.login.clone()
-        } else {
-            account.git_username.clone()
-        };
         GitAuth {
-            username,
+            username: account.git_user().to_string(),
             token,
             host: clean_host(&account.host),
             name: account.name.clone(),
             email: account.email.clone(),
+            system: account.source == TokenSource::CredentialManager,
         }
     }
 
@@ -273,6 +303,30 @@ impl GitAuth {
     /// environment (never in the arguments, which other programs can list); other
     /// credential helpers are turned off; an SSH remote is rewritten to HTTPS.
     pub fn git_config(&self, remote_url: Option<&str>) -> (Vec<String>, Vec<(String, String)>) {
+        let rewrite = |args: &mut Vec<String>| {
+            if let Some(url) = remote_url {
+                if let Some(remote) = parse_remote(url).filter(|r| !r.https) {
+                    args.push("-c".into());
+                    args.push(format!(
+                        "url.{}.insteadOf={}",
+                        remote.https_url(&self.host),
+                        url.trim()
+                    ));
+                }
+            }
+        };
+        if self.system {
+            // The Credential Manager answers, for this account's user name.
+            let mut args = vec![
+                "-c".to_string(),
+                format!(
+                    "credential.https://{}.username={}",
+                    self.host, self.username
+                ),
+            ];
+            rewrite(&mut args);
+            return (args, Vec::new());
+        }
         let mut args = vec![
             "-c".to_string(),
             "credential.helper=".to_string(),
@@ -338,7 +392,11 @@ impl Api<'_> {
             provider: account.provider,
             base: account.api_base(),
             token,
-            basic_user: (account.provider == GitProvider::Bitbucket).then(|| account.email.clone()),
+            // Bitbucket's API tokens go with the Atlassian e-mail; its OAuth tokens (from
+            // the Credential Manager) as Bearer.
+            basic_user: (account.provider == GitProvider::Bitbucket
+                && account.source == TokenSource::Keychain)
+                .then(|| account.email.clone()),
         }
     }
 
@@ -721,6 +779,7 @@ pub(crate) mod tests {
             name: String::new(),
             email: String::new(),
             git_username: String::new(),
+            source: TokenSource::Keychain,
         }
     }
 
@@ -813,6 +872,7 @@ pub(crate) mod tests {
             name: "Ana".into(),
             email: "ana@example.com".into(),
             git_username: String::new(),
+            source: TokenSource::Keychain,
         }
     }
 
@@ -875,6 +935,28 @@ pub(crate) mod tests {
             auth.identity_config(),
             ["-c", "user.name=Ana", "-c", "user.email=ana@example.com"].map(String::from)
         );
+    }
+
+    #[test]
+    fn a_credential_manager_account_lets_git_ask_it_for_that_user() {
+        let mut account = github("a", "ana");
+        account.source = TokenSource::CredentialManager;
+        let auth = GitAuth::new(&account, String::new());
+        let (args, env) = auth.git_config(Some("git@github-work:team/api.git"));
+        assert!(env.is_empty(), "no token of Pulpo's");
+        assert!(
+            !args.iter().any(|a| a.starts_with("credential.helper")),
+            "the system helpers stay"
+        );
+        assert!(args.contains(&"credential.https://github.com.username=ana".to_string()));
+        assert!(args
+            .iter()
+            .any(|a| a.starts_with("url.https://github.com/team/api.git.insteadOf=")));
+        let json = serde_json::to_string(&account).unwrap();
+        assert!(json.contains("\"source\":\"credentialManager\""));
+        let old: GitAccount =
+            serde_json::from_str(&json.replace(",\"source\":\"credentialManager\"", "")).unwrap();
+        assert_eq!(old.source, TokenSource::Keychain);
     }
 
     #[test]
