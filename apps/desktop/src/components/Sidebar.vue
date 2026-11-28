@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import TreeView from "./TreeView.vue";
 import type { Flow, RequestEntry, TreeNode, Workspace } from "../workspace";
 import { dragging, dropHint, parentOf, startRenaming, type DropPosition } from "../treeState";
@@ -63,6 +63,14 @@ const emit = defineEmits<{
 }>();
 
 const query = ref("");
+const treeNav = ref<HTMLElement | null>(null);
+watch(
+  () => props.selectedId,
+  () =>
+    void nextTick(() =>
+      treeNav.value?.querySelector(".row.item.active")?.scrollIntoView({ block: "nearest" }),
+    ),
+);
 const searchBox = ref<HTMLInputElement | null>(null);
 defineExpose({
   focusSearch: () => {
@@ -234,11 +242,6 @@ function confirm() {
 
 <template>
   <aside class="sidebar">
-    <div class="brand">
-      <img src="/pulpo.svg" alt="" width="28" height="28" />
-      <span>{{ $t("Pulpo") }}</span>
-    </div>
-
     <template v-if="workspace">
       <div class="ws">
         <button class="ws-name" :title="workspace.root" @click="emit('folder', '')">{{ workspace.name }}</button>
@@ -247,22 +250,6 @@ function confirm() {
         </button>
         <button class="icon" :title="$t('Collection headers, auth, settings and scripts')" @click="emit('editFolder', '')">⚙</button>
         <button class="icon" :title="$t('Export as Postman, OpenAPI, a .http file or HTML documentation')" @click="emit('export', '')">⇪</button>
-        <button v-if="persistent" class="icon" :title="$t('Git: changes, commit, branches, pull and push')" @click="emit('git')">⑂</button>
-        <button
-          v-if="persistent"
-          class="icon contracts-btn"
-          :title="driftCount ? `${driftCount} folder(s) out of step with their API contract` : $t('API contracts of this repository')"
-          @click="emit('contracts')"
-        >
-          ⟲<span v-if="driftCount" class="badge">{{ driftCount }}</span>
-        </button>
-        <button v-if="persistent" class="icon" :title="$t('Mock server: your examples as a fake API')" @click="emit('mock')">◎</button>
-        <button class="icon" :class="{ 'ai-on': aiLive }" :title="$t('Your AI: connect it and let it see the app')" @click="emit('ai')">✦</button>
-        <button class="icon" :title="$t('Chat with your AI')" @click="emit('chat')">💬</button>
-        <button class="icon" :title="$t('History: everything you sent')" @click="emit('history')">🕘</button>
-        <button v-if="persistent" class="icon" :title="$t('Capture traffic: what an app sends to its API')" @click="emit('capture')">⏺</button>
-        <button v-if="persistent" class="icon" :title="$t('Plugins: template functions and auths in JavaScript')" @click="emit('plugins')">🧩</button>
-        <button v-if="persistent" class="icon" :title="$t('Open another folder')" @click="emit('open')">⇄</button>
       </div>
       <div class="actions">
         <button @click="start('request')">{{ $t("+ Request") }}</button>
@@ -291,7 +278,7 @@ function confirm() {
         @keydown.esc="creating = null"
         @blur="creating = null"
       />
-      <nav @dragover="onDragOverEmpty" @drop="onDropOnEmpty">
+      <nav ref="treeNav" @dragover="onDragOverEmpty" @drop="onDropOnEmpty">
         <TreeView
           :key="workspace.root"
           :nodes="visibleTree"

@@ -2,6 +2,9 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch, watchEffect, type ComputedRef } from "vue";
 import { varContext } from "./varContext";
 import Sidebar from "./components/Sidebar.vue";
+import ActivityBar, { type SideView, type Tool } from "./components/ActivityBar.vue";
+import EnvironmentsSide from "./components/EnvironmentsSide.vue";
+import HistorySide from "./components/HistorySide.vue";
 import RequestEditor from "./components/RequestEditor.vue";
 import ResponseViewer from "./components/ResponseViewer.vue";
 import WebSocketPanel from "./components/WebSocketPanel.vue";
@@ -1165,6 +1168,21 @@ async function afterCapture(made: HarFlow) {
   flash(t("Flow “{0}”: {1} requests, {2} values chained", { 0: made.flow.name, 1: made.requests, 2: made.links.length }));
 }
 
+// ---- the activity bar (as in Postman): what the side panel shows, and the tools
+const sideView = ref<SideView>("collections");
+/** Grows after every send, so the side panel's history loads again. */
+const historyTick = ref(0);
+function useTool(tool: Tool) {
+  if (tool === "contracts") showContracts.value = true;
+  else if (tool === "mock") showMock.value = true;
+  else if (tool === "capture") showCapture.value = true;
+  else if (tool === "plugins") showPlugins.value = true;
+  else if (tool === "git") showGit.value = true;
+  else if (tool === "chat") showChat.value = !showChat.value;
+  else if (tool === "ai") showAi.value = true;
+  else void openFolder();
+}
+
 // ---- the global history (B9.2): local, without bodies unless the person keeps them
 const HISTORY_SETTINGS = "pulpo.history";
 const showHistory = ref(false);
@@ -1209,7 +1227,10 @@ function recordSend(node: RequestNode, result: Result, dataset: string) {
     requestBody: keep ? (node.request.body ?? undefined) : undefined,
     responseBody: keep && response?.bodyIsText ? response.body : undefined,
   };
-  backend.historyAdd(ws.root, entry).catch(() => {});
+  backend
+    .historyAdd(ws.root, entry)
+    .then(() => historyTick.value++)
+    .catch(() => {});
 }
 
 /** Request id → data set picked next to Send (in memory, per request). */
@@ -1311,7 +1332,35 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="layout">
+    <ActivityBar
+      :view="sideView"
+      :persistent="backend.persistent"
+      :drift-count="driftCount"
+      :ai-live="aiLive"
+      :chat-open="showChat"
+      @view="sideView = $event"
+      @tool="useTool"
+    />
+    <aside v-if="sideView !== 'collections'" class="side-panel">
+      <EnvironmentsSide
+        v-if="sideView === 'environments'"
+        :environments="environments"
+        :active-id="activeEnvId"
+        @select="activeEnvId = $event"
+        @edit="showEnvironments = true"
+        @create="createEnvironment"
+      />
+      <HistorySide
+        v-else-if="sideView === 'history' && workspace"
+        :root="workspace.root"
+        :tick="historyTick"
+        :known="requestNames"
+        @open="openRequestById"
+        @all="showHistory = true"
+      />
+    </aside>
     <Sidebar
+      v-show="sideView === 'collections'"
       ref="sidebar"
       :workspace="workspace"
       :selected-id="selectedId"
@@ -1404,7 +1453,8 @@ onBeforeUnmount(() => {
           :title="tab.id === previewTab ? `${tab.id} · preview: double-click to keep it open` : tab.id"
           @click="selectedId = tab.id"
           @dblclick="pinTab(tab.id)"
-          @auxclick.middle.prevent="closeTab(tab.id)"
+          @mousedown.middle.prevent
+          @mouseup.middle.prevent="closeTab(tab.id)"
         >
           <span class="badge" :class="`m-${tab.request.method.toLowerCase()}`">{{
             isMqtt(tab.request) ? "MQTT" : tab.request.socketio ? "SIO" : isWebSocketUrl(tab.request.url) ? "WS" : /^\s*grpcs?:\/\//i.test(tab.request.url) ? "gRPC" : isEventStream(tab.request) ? "SSE" : tab.request.soap ? "SOAP" : tab.request.graphql ? "GQL" : tab.protocol === "http" ? tab.request.method : tab.protocol.toUpperCase().slice(0, 4)
@@ -1792,8 +1842,17 @@ onBeforeUnmount(() => {
 <style scoped>
 .layout {
   display: grid;
-  grid-template-columns: clamp(200px, 24vw, 290px) minmax(0, 1fr);
+  grid-template-columns: 78px clamp(200px, 22vw, 290px) minmax(0, 1fr);
   height: 100%;
+}
+.side-panel {
+  display: flex;
+  flex-direction: column;
+  padding: 16px 12px;
+  background: var(--surface);
+  border-right: 1px solid var(--border);
+  min-width: 0;
+  min-height: 0;
 }
 main {
   display: flex;

@@ -286,6 +286,47 @@ async function nodeAction(action: "fold" | "foldOthers" | "unfold" | "copyValue"
   }
 }
 
+/** Copies the body as it is shown (pretty, raw or filtered). */
+async function copyBody() {
+  if (!props.response) return;
+  const text = filtered.value ?? (view.value === "raw" ? props.response.body : pretty.value);
+  try {
+    await navigator.clipboard.writeText(text);
+    saved.value = t("Response copied");
+  } catch {
+    saved.value = t("Could not copy");
+  }
+}
+
+/** XML indented, one element per line; the text as it came when it does not parse. */
+function prettyXml(text: string): string {
+  const doc = new DOMParser().parseFromString(text, "application/xml");
+  if (doc.getElementsByTagName("parsererror").length) return text;
+  const escape = (v: string) => v.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const attrs = (el: Element) => [...el.attributes].map((a) => ` ${a.name}="${escape(a.value).replace(/"/g, "&quot;")}"`).join("");
+  const lines: string[] = [];
+  const walk = (node: Node, depth: number) => {
+    const pad = "  ".repeat(depth);
+    if (node.nodeType === Node.ELEMENT_NODE) {
+      const el = node as Element;
+      const children = [...el.childNodes].filter((c) => c.nodeType !== Node.TEXT_NODE || (c.textContent ?? "").trim());
+      if (!children.length) lines.push(`${pad}<${el.tagName}${attrs(el)}/>`);
+      else if (children.length === 1 && children[0].nodeType === Node.TEXT_NODE)
+        lines.push(`${pad}<${el.tagName}${attrs(el)}>${escape((children[0].textContent ?? "").trim())}</${el.tagName}>`);
+      else {
+        lines.push(`${pad}<${el.tagName}${attrs(el)}>`);
+        children.forEach((c) => walk(c, depth + 1));
+        lines.push(`${pad}</${el.tagName}>`);
+      }
+    } else if (node.nodeType === Node.TEXT_NODE) lines.push(pad + escape((node.textContent ?? "").trim()));
+    else if (node.nodeType === Node.COMMENT_NODE) lines.push(`${pad}<!--${node.textContent}-->`);
+    else if (node.nodeType === Node.CDATA_SECTION_NODE) lines.push(`${pad}<![CDATA[${node.textContent}]]>`);
+  };
+  walk(doc.documentElement, 0);
+  const declaration = /^\s*<\?xml[^>]*\?>/.exec(text)?.[0].trim();
+  return (declaration ? declaration + "\n" : "") + lines.join("\n");
+}
+
 async function saveBody() {
   if (!props.response) return;
   try {
@@ -301,7 +342,10 @@ const pretty = computed(() => {
   try {
     return JSON.stringify(JSON.parse(body), null, 2);
   } catch {
-    return body;
+    // XML (SOAP and the like) gets indented too.
+    const contentType = props.response?.headers.find((h) => h.name.toLowerCase() === "content-type")?.value ?? "";
+    const looksXml = /xml/i.test(contentType) || /^\s*<(\?xml|[\w:-]+[\s>])/.test(body);
+    return looksXml && !/html/i.test(contentType) ? prettyXml(body) : body;
   }
 });
 
@@ -406,6 +450,7 @@ const errorTitle: Record<SendError["kind"], string> = {
           >
             {{ $t("Find") }}
           </button>
+          <button class="save copy" :title="$t('Copy the response')" @click="copyBody">⧉ {{ $t("Copy") }}</button>
           <button class="save" :title="$t('Save the body to a file')" @click="saveBody">{{ $t("Save") }}</button>
           <button class="save" :title="$t('Keep this response next to the request (Examples tab)')" @click="emit('saveExample', response)">
             {{ $t("Save as example") }}
