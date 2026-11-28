@@ -8,6 +8,7 @@ const emit = defineEmits<{
   save: [env: Environment];
   create: [name: string];
   remove: [id: string];
+  bringSecrets: [];
 }>();
 
 const selectedId = ref(props.activeId || props.environments[0]?.id || "");
@@ -83,6 +84,14 @@ watch(
     <section class="panel card" role="dialog" :aria-label="$t('Environments')">
       <header>
         <h2>{{ $t("Environments") }}</h2>
+        <button
+          v-if="persistent"
+          class="ghost small bring"
+          :title="$t('Copy the secrets this collection lacks from another folder of it (after moving or copying it)')"
+          @click="emit('bringSecrets')"
+        >
+          {{ $t("Bring secrets from another folder…") }}
+        </button>
         <button class="close-x" :title="$t('Close')" @click="emit('close')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg></button>
       </header>
 
@@ -297,5 +306,9 @@ footer {
 }
 .empty {
   color: var(--muted);
+}
+.bring {
+  margin-left: auto;
+  margin-right: 8px;
 }
 </style>

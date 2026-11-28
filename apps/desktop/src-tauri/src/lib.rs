@@ -297,6 +297,44 @@ fn chat_set_key(provider: pulpo_core::chat::Provider, key: String) -> Result<(),
     }
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SecretsElsewhere {
+    from: String,
+    /// `environment/variable` of each secret it has (never the values).
+    names: Vec<String>,
+}
+
+/// The first of `candidates` (folders opened before) holding secrets this collection
+/// lacks: after a move or a copy, the keychain still has them under the old folder.
+#[tauri::command]
+async fn secrets_elsewhere(
+    root: String,
+    candidates: Vec<String>,
+) -> Result<Option<SecretsElsewhere>, String> {
+    blocking(move || {
+        for from in candidates {
+            let path = Path::new(&from);
+            if !path.join(pulpo_core::collection::WORKSPACE_FILE).is_file() {
+                continue;
+            }
+            let names = environment::copy_secrets(&Keychain, path, Path::new(&root), false)?;
+            if !names.is_empty() {
+                return Ok(Some(SecretsElsewhere { from, names }));
+            }
+        }
+        Ok(None)
+    })
+    .await
+}
+
+/// Copies those secrets inside the keychain; returns their names.
+#[tauri::command]
+async fn secrets_copy(root: String, from: String) -> Result<Vec<String>, String> {
+    blocking(move || environment::copy_secrets(&Keychain, Path::new(&from), Path::new(&root), true))
+        .await
+}
+
 /// The person's AI connections ("Claude · Company A", "Ollama · personal"…), in their
 /// config folder; keys stay in the keychain.
 #[tauri::command]
@@ -2306,6 +2344,8 @@ pub fn run() {
             chat_key_status,
             chat_set_key,
             chat_connections,
+            secrets_elsewhere,
+            secrets_copy,
             git_accounts,
             git_account_add,
             git_account_remove,

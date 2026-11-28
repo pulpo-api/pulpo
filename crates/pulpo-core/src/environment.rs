@@ -226,6 +226,59 @@ pub fn load_environment(
     })
 }
 
+/// Secrets this collection has no value for, but another folder of it (moved, copied or
+/// cloned again) has: the store keys secrets by folder, so they are not found after a
+/// move. Same environment file and variable name; the other folder's value can be a
+/// stored secret or a plain value in its file (a variable that became secret later).
+/// With `apply`, copies them inside the store; values are never returned.
+/// Returns `environment/variable` of each one.
+pub fn copy_secrets(
+    store: &dyn SecretStore,
+    from: &Path,
+    to: &Path,
+    apply: bool,
+) -> Result<Vec<String>, String> {
+    let same = |a: &Path, b: &Path| {
+        fs::canonicalize(a)
+            .ok()
+            .zip(fs::canonicalize(b).ok())
+            .is_some_and(|(a, b)| a == b)
+    };
+    if same(from, to) {
+        return Ok(Vec::new());
+    }
+    let mut copied = Vec::new();
+    for env in list_environments(to, store).map_err(|e| e.to_string())? {
+        let missing: Vec<&Variable> = env
+            .variables
+            .iter()
+            .filter(|v| v.secret && !v.has_value)
+            .collect();
+        if missing.is_empty() {
+            continue;
+        }
+        let Ok(source) = load_environment(from, &env.id, store, true) else {
+            continue;
+        };
+        for var in missing {
+            let Some(value) = source
+                .variables
+                .iter()
+                .find(|v| v.name == var.name)
+                .map(|v| v.value.clone())
+                .filter(|v| !v.is_empty())
+            else {
+                continue;
+            };
+            if apply {
+                store.set(&secret_key(to, &env.id, &var.name), &value)?;
+            }
+            copied.push(format!("{}/{}", env.name, var.name));
+        }
+    }
+    Ok(copied)
+}
+
 /// Writes an environment. Secret values typed by the user go to the store; an empty
 /// secret value keeps the stored one. Secrets that disappear or stop being secret are deleted.
 pub fn save_environment(
@@ -382,6 +435,60 @@ pub fn variables_for(
 mod tests {
     use super::*;
     use crate::collection::init_workspace;
+
+    #[test]
+    fn secrets_follow_a_collection_to_another_folder() {
+        let store = MemoryStore::default();
+        let old = tempfile::tempdir().unwrap();
+        let new = tempfile::tempdir().unwrap();
+        for dir in [old.path(), new.path()] {
+            init_workspace(dir, "Demo").unwrap();
+        }
+        let id = create_environment(old.path(), "Dev", &store).unwrap().id;
+        let mut env = load_environment(old.path(), &id, &store, true).unwrap();
+        env.variables = vec![
+            var("password", "s3cret", true),
+            var("rut", "11111111-1", false),
+            var("base", "http://x", false),
+        ];
+        save_environment(old.path(), &env, &store).unwrap();
+        // The copy: same file, but `rut` became secret and nothing is stored for this folder.
+        fs::create_dir_all(new.path().join(ENVIRONMENTS_DIR)).unwrap();
+        fs::copy(old.path().join(&id), new.path().join(&id)).unwrap();
+        let mut copy = load_environment(new.path(), &id, &store, true).unwrap();
+        copy.variables[1].secret = true;
+        copy.variables[1].value.clear();
+        save_environment(new.path(), &copy, &store).unwrap();
+        let before = load_environment(new.path(), &id, &store, false).unwrap();
+        assert!(before
+            .variables
+            .iter()
+            .filter(|v| v.secret)
+            .all(|v| !v.has_value));
+
+        let found = copy_secrets(&store, old.path(), new.path(), false).unwrap();
+        assert_eq!(found, ["Dev/password", "Dev/rut"]);
+        assert!(
+            !load_environment(new.path(), &id, &store, false)
+                .unwrap()
+                .variables[0]
+                .has_value,
+            "a look only"
+        );
+        copy_secrets(&store, old.path(), new.path(), true).unwrap();
+        let after = load_environment(new.path(), &id, &store, true).unwrap();
+        assert_eq!(after.variables[0].value, "s3cret");
+        assert_eq!(after.variables[1].value, "11111111-1");
+        assert!(
+            copy_secrets(&store, old.path(), new.path(), true)
+                .unwrap()
+                .is_empty(),
+            "nothing missing any more"
+        );
+        assert!(copy_secrets(&store, new.path(), new.path(), true)
+            .unwrap()
+            .is_empty());
+    }
 
     fn setup() -> (tempfile::TempDir, MemoryStore) {
         let dir = tempfile::tempdir().unwrap();

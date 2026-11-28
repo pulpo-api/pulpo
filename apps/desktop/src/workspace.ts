@@ -1135,6 +1135,9 @@ export interface WorkspaceBackend {
   gitPush?(root: string): Promise<string>;
   /** Desktop only (B6.6): git accounts and the one of each collection. */
   gitAccounts?(): Promise<GitAccount[]>;
+  /** Desktop only: secrets of this collection kept under another folder (moved or copied). */
+  secretsElsewhere?(root: string, candidates: string[]): Promise<{ from: string; names: string[] } | null>;
+  secretsCopy?(root: string, from: string): Promise<string[]>;
   gitAccountAdd?(provider: GitProvider, host: string, token: string, email: string | null, gitUsername: string | null): Promise<GitAccount>;
   gitAccountRemove?(id: string): Promise<void>;
   gitAccountIdentity?(id: string, name: string, email: string): Promise<GitAccount>;
@@ -1427,6 +1430,8 @@ const tauriBackend: WorkspaceBackend = {
   gitPull: (root) => invoke<string>("git_pull", { root }),
   gitPush: (root) => invoke<string>("git_push", { root }),
   gitAccounts: () => invoke<GitAccount[]>("git_accounts"),
+  secretsElsewhere: (root, candidates) => invoke<{ from: string; names: string[] } | null>("secrets_elsewhere", { root, candidates }),
+  secretsCopy: (root, from) => invoke<string[]>("secrets_copy", { root, from }),
   gitAccountAdd: (provider, host, token, email, gitUsername) =>
     invoke<GitAccount>("git_account_add", { provider, host, token, email, gitUsername }),
   gitAccountRemove: (id) => invoke<void>("git_account_remove", { id }),

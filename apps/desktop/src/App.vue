@@ -953,7 +953,37 @@ function adopt(ws: Workspace) {
   selectedId.value = requests.value[0]?.id ?? "";
   folderId.value = "";
   problem.value = null;
-  void loadEnvironments();
+  secretsOffer.value = null;
+  void loadEnvironments().then(lookForSecrets);
+}
+
+// ---- secrets left under another folder of this collection (moved, copied)
+const secretsOffer = ref<{ from: string; names: string[] } | null>(null);
+async function lookForSecrets() {
+  const root = workspace.value?.root;
+  if (!root || !backend.secretsElsewhere || !environments.value.some((e) => e.variables.some((v) => v.secret && !v.hasValue))) return;
+  try {
+    const found = await backend.secretsElsewhere(root, recentRoots().filter((r) => r !== root));
+    if (workspace.value?.root === root) secretsOffer.value = found;
+  } catch {
+    /* nothing to offer */
+  }
+}
+async function copySecrets(from: string) {
+  const root = workspace.value?.root;
+  if (!root || !backend.secretsCopy) return;
+  try {
+    const names = await backend.secretsCopy(root, from);
+    secretsOffer.value = null;
+    flash(t(names.length === 1 ? "1 secret copied." : "{0} secrets copied.", { 0: names.length }));
+    await loadEnvironments();
+  } catch (e) {
+    problem.value = asCollectionError(e);
+  }
+}
+async function pickSecretsFolder() {
+  const from = await backend.pickFolder();
+  if (from) await copySecrets(from);
 }
 
 async function openRoot(root: string) {
@@ -1562,6 +1592,15 @@ onBeforeUnmount(() => {
       </header>
 
       <p v-if="problem" class="problem">{{ problem.message }}</p>
+      <div v-if="secretsOffer" class="secrets-offer" role="status">
+        <span>
+          {{ $t(secretsOffer.names.length === 1 ? "This collection lacks 1 secret that is kept for another folder of it:" : "This collection lacks {0} secrets that are kept for another folder of it:", { 0: secretsOffer.names.length }) }}
+          <code>{{ secretsOffer.from }}</code>
+        </span>
+        <span class="grow"></span>
+        <button class="primary small" @click="copySecrets(secretsOffer.from)">{{ $t("Copy them") }}</button>
+        <button class="ghost small" @click="secretsOffer = null">{{ $t("Not now") }}</button>
+      </div>
 
       <RequestEditor
         ref="requestEditor"
@@ -1721,6 +1760,7 @@ onBeforeUnmount(() => {
       @save="saveEnvironment"
       @create="createEnvironment"
       @remove="deleteEnvironment"
+      @bring-secrets="pickSecretsFolder"
     />
 
     <CodePanel
@@ -2294,6 +2334,24 @@ main > :deep(.viewer) {
   box-shadow: var(--shadow);
   padding: 14px;
   min-width: 0;
+}
+.secrets-offer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: var(--accent-soft);
+  font-size: 13px;
+}
+.secrets-offer code {
+  font-size: 12px;
+  word-break: break-all;
+}
+.secrets-offer .grow {
+  flex: 1;
 }
 .notice {
   align-self: center;
