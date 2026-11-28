@@ -175,6 +175,13 @@ pub enum Auth {
     Hawk(crate::signing::Hawk),
     /// NTLMv2 handshake on one connection (HTTP/1.1).
     Ntlm(crate::signing::Ntlm),
+    /// A workspace plugin's auth (`plugins/<id>/main.js`), run over the request before it
+    /// is sent; `config` values may hold `{{variables}}`.
+    Plugin {
+        name: String,
+        #[serde(default)]
+        config: std::collections::BTreeMap<String, String>,
+    },
 }
 
 impl Auth {
@@ -189,6 +196,7 @@ impl Auth {
             Auth::AwsV4(_) => "AWS Signature",
             Auth::Hawk(_) => "Hawk",
             Auth::Ntlm(_) => "NTLM",
+            Auth::Plugin { .. } => "Plugin",
         }
     }
 }
@@ -226,7 +234,8 @@ pub fn apply_auth(url: &mut String, headers: &mut Vec<Header>, auth: &Auth) {
         | Auth::Digest(_)
         | Auth::AwsV4(_)
         | Auth::Hawk(_)
-        | Auth::Ntlm(_) => {}
+        | Auth::Ntlm(_)
+        | Auth::Plugin { .. } => {}
         Auth::Bearer { token } => {
             if !has(headers, "authorization") {
                 headers.push(Header::new("Authorization", format!("Bearer {token}")));

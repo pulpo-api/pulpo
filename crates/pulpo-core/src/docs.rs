@@ -35,6 +35,7 @@ fn auth_label(auth: &Auth) -> &'static str {
         Auth::AwsV4(_) => "AWS Signature v4",
         Auth::Hawk(_) => "Hawk",
         Auth::Ntlm(_) => "NTLM",
+        Auth::Plugin { .. } => "a Pulpo plugin",
     }
 }
 

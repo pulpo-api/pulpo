@@ -107,6 +107,9 @@ COMMANDS:
     flow from-har <FILE.har> --name NAME [--folder ID] [-w DIR]
                A HAR capture's API calls become a folder and a flow; values a
                response gave and a later request sent back become variables.
+    plugins [new NAME] [-w DIR]
+               The workspace's plugins (plugins/<id>/plugin.yaml + main.js): the
+               {{$functions}} and auths each gives. `new` starts one from an example.
     capture --target URL [--port 8899] [--har FILE] [--name NAME] [-w DIR] [--no-cors] [--lan]
                Stand between an app and its API: point the app to
                http://localhost:8899, Pulpo forwards to URL and prints every call.
@@ -186,6 +189,7 @@ fn main() -> ExitCode {
         Some("flow") => run_flow_command(&args[1..]),
         Some("history") => run_history(&args[1..]),
         Some("capture") => run_capture(&args[1..]),
+        Some("plugins") => run_plugins(&args[1..]),
         Some("scan") => run_scan(&args[1..]),
         Some("lint") => run_lint(&args[1..]),
         Some("mock") => run_mock(&args[1..]),
@@ -196,6 +200,68 @@ fn main() -> ExitCode {
         Some("code") => run_code(&args[1..]),
         Some("auth") => run_auth(&args[1..]),
         Some(other) => usage_error(&format!("unknown command: {other}")),
+    }
+}
+
+fn run_plugins(args: &[String]) -> ExitCode {
+    use pulpo_core::plugins;
+    let mut dir = PathBuf::from(".");
+    let mut new_name: Option<String> = None;
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "-w" | "--workspace" => match rest.next() {
+                Some(d) => dir = PathBuf::from(d),
+                None => return usage_error("plugins: -w needs a DIR"),
+            },
+            "new" => match rest.next() {
+                Some(n) => new_name = Some(n.clone()),
+                None => return usage_error("plugins new: expected a NAME"),
+            },
+            _ => return usage_error("plugins: expected [new NAME] [-w DIR]"),
+        }
+    }
+    if let Some(name) = new_name {
+        return match plugins::create(&dir, &name) {
+            Ok(id) => {
+                println!("Created plugins/{id}/ (plugin.yaml and main.js): edit main.js, then `pulpo plugins` shows what it gives.");
+                ExitCode::SUCCESS
+            }
+            Err(e) => fail(e),
+        };
+    }
+    let found = plugins::list(&dir);
+    if found.is_empty() {
+        println!("No plugins. `pulpo plugins new <name>` creates one from an example.");
+    }
+    let mut broken = false;
+    for p in found {
+        let version = if p.version.is_empty() {
+            String::new()
+        } else {
+            format!(" v{}", p.version)
+        };
+        let network = if p.permissions.iter().any(|x| x == "network") {
+            "  [network]"
+        } else {
+            ""
+        };
+        println!("{} ({}){version}{network}", p.name, p.id);
+        if let Some(e) = &p.error {
+            broken = true;
+            println!("  ✗ {e}");
+        }
+        for f in &p.functions {
+            println!("  function  {{{{${f}}}}}");
+        }
+        for a in &p.auths {
+            println!("  auth      {a}");
+        }
+    }
+    if broken {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
     }
 }
 

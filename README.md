@@ -566,6 +566,34 @@ Cursor, VS Code (Copilot), Windsurf, Gemini CLI, Codex and any other MCP client 
 
 Secret values never reach the AI: they are replaced by `••••` in everything a tool returns, and requests keep `{{variables}}`. Environments named like production (`prod`, `prd`, `production`, `live`) are refused unless the AI passes `confirmProduction`, which it should only do after you say yes.
 
+## Plugins
+
+A plugin is a folder of the workspace, `plugins/<id>/`, shared through git like the collection: a `plugin.yaml` and a `main.js`.
+
+```yaml
+# plugins/signature/plugin.yaml
+name: "Bank signature"
+version: "0.1.0"
+# permissions: [network]   # only if it calls other APIs
+```
+
+```js
+// plugins/signature/main.js
+pulpo.templateFunction("requestId", () => pulpo.uuid());           // use it as {{$requestId}}
+
+pulpo.auth("bank", (req, config) => {                               // a request picks it in Auth → Plugin
+  const stamp = String(Math.floor(Date.now() / 1000));
+  req.headers["X-Timestamp"] = stamp;
+  req.headers["X-Signature"] = pulpo.crypto.hmac("sha256", config.secret, req.body + stamp, "base64");
+});
+```
+
+- **Template functions** are used anywhere as `{{$name}}`; variables and the built-in `{{$guid}}`… win.
+- **Auths** run over the resolved request just before it is sent: change the URL, headers or body. The request keeps `auth: { type: plugin, name: bank, config: { secret: "{{bankSecret}}" } }`, so secrets stay in the environment (keychain).
+- Helpers: `pulpo.uuid()`, `pulpo.base64(text)`, `pulpo.crypto.hash(alg, text, "hex"|"base64")`, `pulpo.crypto.hmac(alg, key, text, …)` (md5, sha1, sha256, sha512), and `pulpo.http(request)` only with `permissions: [network]`.
+- **Sandbox:** the same engine as scripts (QuickJS), with no disk, no network unless asked, 3 s and 32 MB per call. A broken plugin shows its error and does not stop the others.
+- 🧩 in the sidebar lists the plugins and what each gives, and creates one from an example; `pulpo plugins` and `pulpo plugins new <name>` do the same in a terminal.
+
 ## Capture what an app sends
 
 ⏺ in the sidebar puts Pulpo between an app and its API, with no certificates: choose the real API (`https://api.example.com`, suggested from the environment), press *Start* and point the app's base URL to `http://localhost:8899` instead. Pulpo forwards every call and lists it live (method, path, status, time, headers and bodies). Tick the calls you want and *Save as requests and a flow*: as with a HAR, tokens and ids a response gave and a later call sent back become `{{variables}}` the earlier step saves.

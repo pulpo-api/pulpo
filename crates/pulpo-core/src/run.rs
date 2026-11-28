@@ -666,8 +666,19 @@ pub async fn run_in(
             vars.insert(name.clone(), value.clone());
         }
     }
-    let prepared = variables::resolve_request(&request, &vars)
-        .map_err(|missing| SendError::Unresolved(missing.join(", ")))
+    // `{{$name}}` that a workspace plugin gives (built-in ones and variables win).
+    let plugin_values = crate::plugins::template_values(
+        root,
+        &[&serde_json::to_string(&request).unwrap_or_default()],
+        &vars,
+    );
+    let prepared = plugin_values
+        .map_err(SendError::Other)
+        .and_then(|values| {
+            vars.extend(values);
+            variables::resolve_request(&request, &vars)
+                .map_err(|missing| SendError::Unresolved(missing.join(", ")))
+        })
         .and_then(|resolved| {
             let client_pem = client_certificate(root, &resolved.url, &vars)?;
             Ok((resolved, client_pem))
@@ -690,6 +701,15 @@ pub async fn run_in(
                         break 'send;
                     }
                 }
+            }
+            // A plugin's auth signs or changes the resolved request before it goes.
+            if let Some(http::Auth::Plugin { name, config }) = resolved.auth.clone() {
+                resolved.auth = None;
+                if let Err(e) = crate::plugins::apply_auth(root, &mut resolved, &name, &config) {
+                    report.error = Some(SendError::Other(e));
+                    break 'send;
+                }
+                report.logs.push(format!("Plugin auth {name} applied"));
             }
             let send_context = SendContext {
                 root: Some(root),

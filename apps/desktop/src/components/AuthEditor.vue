@@ -16,7 +16,7 @@ import {
   type Settings,
   type TokenInfo,
 } from "../core";
-import type { InheritedAuth } from "../workspace";
+import { backend, type InheritedAuth } from "../workspace";
 import VarInput from "./VarInput.vue";
 
 /** Edits an auth. `null` = inherit (only offered when `inherited` is given). */
@@ -76,9 +76,47 @@ const choice = computed<Choice>({
       case "ntlm":
         auth.value = { type: "ntlm", username: "{{username}}", password: "{{password}}", domain: "", workstation: "" };
         break;
+      case "plugin":
+        auth.value = { type: "plugin", name: pluginAuths.value[0] ?? "", config: {} };
+        break;
     }
   },
 });
+
+// ---- plugin auths: the workspace's plugins say which ones exist
+const pluginAuths = ref<string[]>([]);
+watch(
+  () => props.root,
+  async (root) => {
+    try {
+      pluginAuths.value = root && backend.pluginsList ? (await backend.pluginsList(root)).flatMap((p) => p.auths) : [];
+    } catch {
+      pluginAuths.value = [];
+    }
+  },
+  { immediate: true },
+);
+/** The plugin auth's settings as editable rows (name, value). */
+const configRows = ref<{ key: string; value: string }[]>([]);
+watch(
+  () => (auth.value?.type === "plugin" ? auth.value : null),
+  (plugin) => {
+    if (plugin) configRows.value = Object.entries(plugin.config ?? {}).map(([key, value]) => ({ key, value }));
+  },
+  { immediate: true },
+);
+watch(
+  configRows,
+  (rows) => {
+    if (auth.value?.type !== "plugin") return;
+    const next = Object.fromEntries(rows.filter((r) => r.key.trim()).map((r) => [r.key.trim(), r.value]));
+    if (JSON.stringify(next) !== JSON.stringify(auth.value.config ?? {})) auth.value.config = next;
+  },
+  { deep: true },
+);
+const pluginHint = computed(() =>
+  t("Run by the plugin over the request when it is sent: it can add headers or sign it. Settings may use {0}.", { 0: "{{variables}}" }),
+);
 
 const isLiteral = (value: string) => value.trim() !== "" && !value.includes("{{");
 
@@ -254,6 +292,23 @@ const getLabel = computed(() =>
           <option value="query">{{ $t("Query params") }}</option>
         </select>
       </div>
+    </template>
+
+    <template v-else-if="auth?.type === 'plugin'">
+      <div class="row">
+        <label for="auth-plugin">{{ $t("Plugin auth") }}</label>
+        <select id="auth-plugin" v-model="auth.name">
+          <option v-if="!pluginAuths.includes(auth.name)" :value="auth.name">{{ auth.name || $t("— choose one —") }}</option>
+          <option v-for="n in pluginAuths" :key="n" :value="n">{{ n }}</option>
+        </select>
+      </div>
+      <p v-if="!pluginAuths.length" class="note">{{ $t("No plugin in this workspace gives an auth yet: create one with 🧩 in the sidebar.") }}</p>
+      <div v-for="(row, i) in configRows" :key="i" class="row plugin-setting">
+        <input v-model="row.key" spellcheck="false" :placeholder="$t('Setting')" :aria-label="$t('Setting')" />
+        <VarInput v-model="row.value" :aria-label="$t('Value')" />
+        <button class="ghost small" :title="$t('Remove')" @click="configRows.splice(i, 1)">✕</button>
+      </div>
+      <button class="link" @click="configRows.push({ key: '', value: '' })">{{ $t("+ Add setting") }}</button>
     </template>
 
     <template v-else-if="auth?.type === 'digest' || auth?.type === 'ntlm'">
@@ -449,6 +504,7 @@ const getLabel = computed(() =>
     <p v-else-if="shown && shown.type === 'oauth2'" class="hint">
       {{ $t("Sent as") }} <code>Authorization: {{ shown.headerPrefix || $t("Bearer") }} …</code>{{ $t(". Tokens are kept per environment in the OS keychain (never in git) and refreshed when they expire; a header with the same name in the Headers tab wins.") }}
     </p>
+    <p v-else-if="shown && shown.type === 'plugin'" class="hint">{{ pluginHint }}</p>
     <p v-else-if="shown && (shown.type === 'digest' || shown.type === 'ntlm')" class="hint">
       {{ $t("Pulpo sends the request, reads the server's") }} <code>WWW-Authenticate</code> {{ $t("challenge and sends it again with the answer") }}<template v-if="shown.type === 'ntlm'"> {{ $t("on the same connection (HTTP/1.1)") }}</template>{{ $t(". A header named Authorization in the Headers tab wins.") }}
     </p>
@@ -479,6 +535,9 @@ const getLabel = computed(() =>
   gap: 8px;
   align-items: center;
   max-width: 560px;
+}
+.row.plugin-setting {
+  grid-template-columns: 90px minmax(0, 1fr) auto;
 }
 label {
   color: var(--muted);

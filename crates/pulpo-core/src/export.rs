@@ -287,7 +287,14 @@ fn kv(pairs: &[(&str, &str)]) -> Value {
 }
 
 fn postman_auth(auth: &Auth, warnings: &mut Vec<String>) -> Option<Value> {
+    if let Auth::Plugin { name, .. } = auth {
+        warnings.push(format!(
+            "the plugin auth {name} has no Postman equivalent: those requests go without auth"
+        ));
+        return None;
+    }
     Some(match auth {
+        Auth::Plugin { .. } => unreachable!("handled above"),
         Auth::None => json!({ "type": "noauth" }),
         Auth::Bearer { token } => json!({ "type": "bearer", "bearer": kv(&[("token", token)]) }),
         Auth::Basic { username, password } => json!({

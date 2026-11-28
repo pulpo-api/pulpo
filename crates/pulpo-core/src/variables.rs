@@ -290,6 +290,13 @@ pub fn resolve_request(
                     workstation: text(&config.workstation),
                 })
             }
+            Auth::Plugin { name, config } => Auth::Plugin {
+                name: name.clone(),
+                config: config
+                    .iter()
+                    .map(|(k, v)| (k.clone(), resolve_text(v, vars, &mut missing)))
+                    .collect(),
+            },
         }),
         path_params: request
             .path_params

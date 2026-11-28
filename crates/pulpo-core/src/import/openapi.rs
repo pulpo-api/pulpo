@@ -730,7 +730,9 @@ pub(super) fn document(doc: &Value) -> Result<ImportPlan, ImportError> {
                 vec!["clientId", "clientSecret", "username", "password"]
             }
             Auth::OAuth2(_) => vec!["clientId", "clientSecret"],
-            Auth::None | Auth::AwsV4(_) | Auth::Hawk(_) | Auth::Ntlm(_) => vec![],
+            Auth::None | Auth::AwsV4(_) | Auth::Hawk(_) | Auth::Ntlm(_) | Auth::Plugin { .. } => {
+                vec![]
+            }
         })
         .collect();
     for name in [

@@ -521,6 +521,16 @@ fn auth_yaml(auth: Option<&Auth>) -> String {
                 out.push_str("  payload: true\n");
             }
         }
+        Auth::Plugin { name, config } => {
+            out.push_str("  type: \"plugin\"\n");
+            out.push_str(&format!("  name: {}\n", quote(name)));
+            if !config.is_empty() {
+                out.push_str("  config:\n");
+                for (key, value) in config {
+                    out.push_str(&format!("    {}: {}\n", quote(key), quote(value)));
+                }
+            }
+        }
         Auth::Ntlm(config) => {
             out.push_str("  type: \"ntlm\"\n");
             out.push_str(&format!("  username: {}\n", quote(&config.username)));

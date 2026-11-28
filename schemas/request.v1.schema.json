@@ -232,6 +232,20 @@
             "domain": { "type": "string" },
             "workstation": { "type": "string" }
           }
+        },
+        {
+          "additionalProperties": false,
+          "required": ["name"],
+          "description": "An auth from a workspace plugin (plugins/<id>/main.js), run over the request before it is sent.",
+          "properties": {
+            "type": { "const": "plugin" },
+            "name": { "type": "string", "description": "The name the plugin gives with pulpo.auth(name, fn)." },
+            "config": {
+              "type": "object",
+              "additionalProperties": { "type": "string" },
+              "description": "Settings passed to the plugin; values may use {{variables}}."
+            }
+          }
         }
       ]
     }

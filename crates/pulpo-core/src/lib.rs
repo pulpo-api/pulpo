@@ -46,6 +46,7 @@ pub mod mqtt;
 pub mod oauth;
 pub mod openapi_check;
 pub mod organize;
+pub mod plugins;
 pub mod query;
 pub mod report;
 pub mod run;

@@ -1440,6 +1440,18 @@ fn capture_save(
     pulpo_core::har_flow::flow_from_har(Path::new(&root), &har, &name, "")
 }
 
+/// The workspace's plugins and what each one gives (or why it does not load).
+#[tauri::command]
+async fn plugins_list(root: String) -> Result<Vec<pulpo_core::plugins::PluginInfo>, String> {
+    blocking(move || Ok(pulpo_core::plugins::list(Path::new(&root)))).await
+}
+
+/// A new plugin from an example, in `plugins/<id>/`; its id.
+#[tauri::command]
+fn plugin_create(root: String, name: String) -> Result<String, String> {
+    pulpo_core::plugins::create(Path::new(&root), &name)
+}
+
 /// The pulpo:// link to a request.
 #[tauri::command]
 async fn request_link(root: String, request_id: String) -> Result<String, String> {
@@ -1769,6 +1781,8 @@ pub fn run() {
             capture_start,
             capture_stop,
             capture_save,
+            plugins_list,
+            plugin_create,
             scan_contracts,
             open_link,
             openapi_check,

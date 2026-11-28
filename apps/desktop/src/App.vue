@@ -23,6 +23,7 @@ import AiPanel from "./components/AiPanel.vue";
 import ChatPanel from "./components/ChatPanel.vue";
 import HistoryPanel from "./components/HistoryPanel.vue";
 import CapturePanel from "./components/CapturePanel.vue";
+import PluginsPanel from "./components/PluginsPanel.vue";
 import OpenApiEditor from "./components/OpenApiEditor.vue";
 import CommandPalette, { type PaletteItem } from "./components/CommandPalette.vue";
 import { AUTHOR, AUTHOR_URL, ISSUES_URL, REPO_URL } from "./about";
@@ -183,6 +184,7 @@ const paletteItems = computed<PaletteItem[]>(() => {
     action("chat", "Chat with your AI", () => (showChat.value = true));
     action("history", "History", () => (showHistory.value = true));
     action("capture", "Capture traffic", () => (showCapture.value = true));
+    action("plugins", "Plugins", () => (showPlugins.value = true));
     action("open", "Open another folder", () => void openFolder());
   }
   const toggleTheme = () => (theme.value = theme.value === "dark" ? "light" : "dark");
@@ -1143,6 +1145,7 @@ function remember(id: string, result: Result) {
 
 // ---- capturing traffic (B9.4): a proxy between an app and its API
 const showCapture = ref(false);
+const showPlugins = ref(false);
 /** The active environment's http(s) values, resolved and without secrets, to pick the API from. */
 const captureTargets = computed(() => {
   const out = new Set<string>();
@@ -1331,6 +1334,7 @@ onBeforeUnmount(() => {
       @chat="showChat = !showChat"
       @history="showHistory = true"
       @capture="showCapture = true"
+      @plugins="showPlugins = true"
       :flows="flows"
       :open-flow-id="flowView"
       @open-flow="openFlow"
@@ -1687,6 +1691,7 @@ onBeforeUnmount(() => {
 
     <MockPanel v-if="showMock && workspace" :workspace="workspace" @close="showMock = false" />
     <AiPanel v-if="showAi && workspace" v-model:live="aiLive" :workspace="workspace" @close="showAi = false" />
+    <PluginsPanel v-if="showPlugins && workspace" :root="workspace.root" @close="showPlugins = false" />
     <CapturePanel
       v-if="showCapture && workspace"
       :root="workspace.root"

@@ -3,7 +3,7 @@
 //! The `pm` API lives in `prelude.js`. Rust only passes the state in as JSON and reads
 //! the result back as JSON, so the binding surface stays tiny.
 
-mod crypto;
+pub(crate) mod crypto;
 
 use crate::cookies::SharedJar;
 use crate::http::{self, HttpRequest, HttpResponse, SendContext};
@@ -26,7 +26,7 @@ const SUB_REQUEST_TIMEOUT_MS: u64 = 15_000;
 
 /// Sends a request for `pm.sendRequest`. Scripts run synchronously, so the request runs
 /// on its own thread and runtime; this works whether or not the caller is async.
-fn send_blocking(request_json: String, cookies: Option<Arc<SharedJar>>) -> String {
+pub(crate) fn send_blocking(request_json: String, cookies: Option<Arc<SharedJar>>) -> String {
     let outcome = std::thread::spawn(move || {
         let mut request: HttpRequest = match serde_json::from_str(&request_json) {
             Ok(request) => request,

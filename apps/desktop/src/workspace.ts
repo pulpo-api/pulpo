@@ -742,6 +742,18 @@ export interface HistoryEntry {
   responseBody?: string;
 }
 
+/** A workspace plugin (`plugins/<id>/`): what it gives, or why it does not load. */
+export interface PluginInfo {
+  id: string;
+  name: string;
+  description: string;
+  version: string;
+  permissions: string[];
+  functions: string[];
+  auths: string[];
+  error?: string;
+}
+
 /** One call that went through the capture proxy. */
 export interface CapturedCall {
   id: number;
@@ -1052,6 +1064,9 @@ export interface WorkspaceBackend {
   historyAdd?(root: string, entry: HistoryEntry): Promise<void>;
   historyList?(root: string, query: string, limit: number): Promise<HistoryEntry[]>;
   historyClear?(root: string): Promise<void>;
+  /** Desktop only: the workspace's plugins, and a new one from an example. */
+  pluginsList?(root: string): Promise<PluginInfo[]>;
+  pluginCreate?(root: string, name: string): Promise<string>;
   /** Desktop only: the capture proxy between an app and its API. */
   captureStart?(options: CaptureOptions): Promise<{ urls: string[] }>;
   captureStop?(): Promise<void>;
@@ -1309,6 +1324,8 @@ const tauriBackend: WorkspaceBackend = {
   historyAdd: (root, entry) => invoke<void>("history_add", { root, entry }),
   historyList: (root, query, limit) => invoke<HistoryEntry[]>("history_list", { root, query, limit }),
   historyClear: (root) => invoke<void>("history_clear", { root }),
+  pluginsList: (root) => invoke<PluginInfo[]>("plugins_list", { root }),
+  pluginCreate: (root, name) => invoke<string>("plugin_create", { root, name }),
   captureStart: (options) => invoke<{ urls: string[] }>("capture_start", { options }),
   captureStop: () => invoke<void>("capture_stop"),
   async onCaptureCall(handler) {

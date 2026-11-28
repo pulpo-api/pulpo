@@ -30,10 +30,11 @@ export type Auth =
   | { type: "digest"; username: string; password: string }
   | { type: "awsV4"; accessKey: string; secretKey: string; sessionToken: string; region: string; service: string }
   | { type: "hawk"; id: string; key: string; algorithm: "sha256" | "sha1"; ext: string; payload: boolean }
-  | { type: "ntlm"; username: string; password: string; domain: string; workstation: string };
+  | { type: "ntlm"; username: string; password: string; domain: string; workstation: string }
+  | { type: "plugin"; name: string; config: Record<string, string> };
 
 /** Auth computed from the request or a server challenge: only the desktop app sends it. */
-export const SIGNED_AUTH = ["digest", "awsV4", "hawk", "ntlm"] as const;
+export const SIGNED_AUTH = ["digest", "awsV4", "hawk", "ntlm", "plugin"] as const;
 
 export type OAuthGrant = "authorizationCode" | "clientCredentials" | "password";
 
@@ -194,6 +195,7 @@ export const AUTH_LABELS: Record<Auth["type"], string> = {
   awsV4: "AWS Signature",
   hawk: "Hawk",
   ntlm: "NTLM",
+  plugin: "Plugin",
 };
 
 function base64Utf8(text: string): string {
@@ -271,6 +273,8 @@ export function resolveAuth(auth: Auth, resolve: (text: string) => string): Auth
         domain: resolve(auth.domain),
         workstation: resolve(auth.workstation),
       };
+    case "plugin":
+      return { ...auth, config: Object.fromEntries(Object.entries(auth.config ?? {}).map(([k, v]) => [k, resolve(v)])) };
     case "oauth2":
       return {
         ...auth,
