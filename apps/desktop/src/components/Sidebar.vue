@@ -6,6 +6,10 @@ import { dragging, dropHint, parentOf, startRenaming, type DropPosition } from "
 
 const props = defineProps<{
   workspace: Workspace | null;
+  /** Every open collection (B9.13), the active one marked. */
+  collections?: { root: string; name: string; tree: TreeNode[]; active: boolean }[];
+  /** The collection whose ✕ waits for a second press (unsaved changes). */
+  closingRoot?: string | null;
   selectedId: string;
   folderId: string;
   dirty: Set<string>;
@@ -30,6 +34,9 @@ function confirmFlow() {
 
 const emit = defineEmits<{
   select: [entry: RequestEntry];
+  selectIn: [root: string, entry: RequestEntry];
+  activate: [root: string];
+  closeCollection: [root: string];
   folder: [id: string];
   open: [];
   newRequest: [name: string];
@@ -63,6 +70,24 @@ const emit = defineEmits<{
 }>();
 
 const query = ref("");
+
+// ---- the open collections (B9.13): each a block that folds; the others start folded
+const folded = ref(new Set<string>());
+const openedOthers = ref(new Set<string>());
+function isOpen(c: { root: string; active: boolean }) {
+  return c.active ? !folded.value.has(c.root) : openedOthers.value.has(c.root);
+}
+function flipCollection(c: { root: string; active: boolean }) {
+  const set = c.active ? folded.value : openedOthers.value;
+  const next = new Set(set);
+  if (next.has(c.root)) next.delete(c.root);
+  else next.add(c.root);
+  if (c.active) folded.value = next;
+  else openedOthers.value = next;
+}
+const blocks = computed(() =>
+  props.collections?.length ? props.collections : props.workspace ? [{ root: props.workspace.root, name: props.workspace.name, tree: props.workspace.tree, active: true }] : [],
+);
 const treeNav = ref<HTMLElement | null>(null);
 
 /** Share of the height for the flows (the requests get the rest); dragged on the line between them, remembered. */
@@ -323,6 +348,30 @@ function confirm() {
         @blur="creating = null"
       />
       <nav ref="treeNav" :style="persistent ? { flex: `${100 - flowsShare} 1 0` } : undefined" @dragover="onDragOverEmpty" @drop="onDropOnEmpty">
+        <template v-for="c in blocks" :key="c.root">
+        <div
+          v-if="persistent && !(words.length && !c.active)"
+          class="collection"
+          :class="{ active: c.active }"
+          :title="c.root"
+          role="button"
+          tabindex="0"
+          @click="flipCollection(c)"
+          @keydown.enter="flipCollection(c)"
+        >
+          <span class="chev">{{ isOpen(c) || words.length ? "▾" : "▸" }}</span>
+          <svg class="stack" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7.5 12 4l8 3.5-8 3.5zM4 12l8 3.5 8-3.5M4 16.5 12 20l8-3.5" /></svg>
+          <span class="c-name">{{ c.name }}</span>
+          <button
+            class="c-close"
+            :class="{ armed: closingRoot === c.root }"
+            :title="$t('Close the collection (its files stay as they are)')"
+            @click.stop="emit('closeCollection', c.root)"
+          >
+            ✕
+          </button>
+        </div>
+        <template v-if="c.active && (isOpen(c) || words.length || !persistent)">
         <TreeView
           :key="workspace.root"
           :nodes="visibleTree"
@@ -341,6 +390,22 @@ function confirm() {
         />
         <p v-if="!workspace.tree.length" class="empty">{{ $t("Empty workspace. Add a request to start.") }}</p>
         <p v-else-if="!visibleTree.length" class="empty">{{ $t("No request matches “{0}”.", { 0: query }) }}</p>
+        </template>
+        <div v-else-if="!c.active && isOpen(c) && !words.length" class="other-tree">
+        <TreeView
+          :key="c.root"
+          :nodes="c.tree"
+          selected-id=""
+          folder-id=""
+          :dirty="new Set()"
+          :expand-all="false"
+          :organizable="false"
+          :start-closed="true"
+          @select="emit('selectIn', c.root, $event)"
+          @open-folder="emit('activate', c.root)"
+        />
+        </div>
+        </template>
       </nav>
       <div
         v-if="persistent"
@@ -588,6 +653,65 @@ footer {
 }
 .dot.off {
   background: var(--m-post);
+}
+.collection {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0 2px;
+  padding: 6px 6px;
+  border-radius: 8px;
+  cursor: pointer;
+  user-select: none;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.collection:hover {
+  background: var(--bg);
+}
+.collection.active {
+  color: var(--text);
+}
+.collection .chev {
+  width: 12px;
+  text-align: center;
+}
+.collection .stack {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linejoin: round;
+}
+.c-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.c-close {
+  visibility: hidden;
+  border: none;
+  background: none;
+  color: var(--muted);
+  border-radius: 4px;
+  padding: 0 5px;
+  cursor: pointer;
+}
+.collection:hover .c-close,
+.c-close.armed {
+  visibility: visible;
+}
+.c-close:hover {
+  color: var(--text);
+  background: var(--surface-2);
+}
+.c-close.armed {
+  color: var(--m-delete);
 }
 .flows {
   display: flex;

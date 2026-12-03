@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch, watchEffect, type ComputedRef } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowReactive, watch, watchEffect, type ComputedRef } from "vue";
 import { varContext } from "./varContext";
 import Sidebar from "./components/Sidebar.vue";
 import MenuButton from "./components/MenuButton.vue";
@@ -892,13 +892,15 @@ onBeforeUnmount(() => unlistenLive?.());
  * next click replaces it. It stays open (pinned) once edited, sent or double-clicked. */
 const previewTab = ref<string | null>(null);
 
-watch(selectedId, (id) => {
+/** The request shown gets a tab (the preview one, replaced by the next click). */
+function showTab(id: string) {
   if (!id || openTabs.value.includes(id)) return;
   const index = previewTab.value ? openTabs.value.indexOf(previewTab.value) : -1;
   if (index >= 0) openTabs.value.splice(index, 1, id);
   else openTabs.value.push(id);
   previewTab.value = id;
-});
+}
+watch(selectedId, showTab);
 
 function pinTab(id: string) {
   if (previewTab.value === id) previewTab.value = null;
@@ -986,13 +988,225 @@ async function pickSecretsFolder() {
   if (from) await copySecrets(from);
 }
 
-async function openRoot(root: string) {
+// ---- several collections in one window (B9.13): the ones not in use wait "parked",
+// with their tree, tabs, unsaved changes and responses; the environment, flows, Git and
+// AI follow the active one by themselves.
+const OPEN_ROOTS = "pulpo.openWorkspaces";
+interface Parked {
+  workspace: Workspace;
+  saved: [string, string][];
+  selectedId: string;
+  folderId: string;
+  openTabs: string[];
+  previewTab: string | null;
+  history: Record<string, HistoryEntry[]>;
+  historyPick: Record<string, number>;
+  editingFolder: string | null;
+  runnerFolder: string | null;
+  flowView: string | null;
+}
+const parked = shallowReactive(new Map<string, Parked>());
+/** Open collections, in the order they were opened (the active one included). */
+const openOrder = ref<string[]>([]);
+const sameRoot = (a: string, b: string) => a.replace(/\\/g, "/").toLowerCase() === b.replace(/\\/g, "/").toLowerCase();
+
+function clearRecord(record: Record<string, unknown>) {
+  for (const key of Object.keys(record)) delete record[key];
+}
+
+function park() {
+  const ws = workspace.value;
+  if (!ws) return;
+  parked.set(ws.root, {
+    workspace: ws,
+    saved: [...saved],
+    selectedId: selectedId.value,
+    folderId: folderId.value,
+    openTabs: [...openTabs.value],
+    previewTab: previewTab.value,
+    history: { ...history },
+    historyPick: { ...historyPick },
+    editingFolder: editingFolder.value,
+    runnerFolder: runnerFolder.value,
+    flowView: flowView.value,
+  });
+}
+
+function unpark(root: string): boolean {
+  const p = parked.get(root);
+  if (!p) return false;
+  parked.delete(root);
+  workspace.value = p.workspace;
+  saved.clear();
+  for (const [id, snap] of p.saved) saved.set(id, snap);
+  clearRecord(history);
+  Object.assign(history, p.history);
+  clearRecord(historyPick);
+  Object.assign(historyPick, p.historyPick);
+  openTabs.value = p.openTabs;
+  previewTab.value = p.previewTab;
+  selectedId.value = p.selectedId;
+  folderId.value = p.folderId;
+  editingFolder.value = p.editingFolder;
+  runnerFolder.value = p.runnerFolder;
+  flowView.value = p.flowView;
+  problem.value = null;
+  secretsOffer.value = null;
+  void loadEnvironments().then(lookForSecrets);
+  return true;
+}
+
+function saveOpen() {
   try {
-    adopt(await backend.open(root));
+    localStorage.setItem(OPEN_ROOTS, JSON.stringify(openOrder.value));
+  } catch {
+    /* only this session then */
+  }
+}
+
+/** Makes an open collection the active one. */
+function activate(root: string) {
+  if (workspace.value && sameRoot(workspace.value.root, root)) return;
+  const key = [...parked.keys()].find((r) => sameRoot(r, root));
+  if (!key) return;
+  park();
+  unpark(key);
+  rememberRoot(key);
+}
+
+/** Opens a collection next to the ones already open (or goes to it if it is open). */
+async function openRoot(root: string) {
+  if (workspace.value && sameRoot(workspace.value.root, root)) return;
+  if ([...parked.keys()].some((r) => sameRoot(r, root))) {
+    activate(root);
+    return;
+  }
+  try {
+    const ws = await backend.open(root);
+    park();
+    adopt(ws);
+    if (!openOrder.value.some((r) => sameRoot(r, ws.root))) openOrder.value = [...openOrder.value, ws.root];
+    saveOpen();
     rememberRoot(root);
   } catch (e) {
     problem.value = asCollectionError(e);
   }
+}
+
+/** Unsaved requests of an open collection. */
+function unsavedIn(root: string): number {
+  if (workspace.value && sameRoot(workspace.value.root, root)) return dirty.value.size;
+  const p = [...parked.entries()].find(([r]) => sameRoot(r, root))?.[1];
+  if (!p) return 0;
+  const before = new Map(p.saved);
+  let count = 0;
+  walk(p.workspace.tree, (n) => n.type === "request" && before.get(n.id) !== snapshot(n) && count++);
+  return count;
+}
+
+/** Closing a collection with unsaved changes asks for a second click. */
+const closingRoot = ref<string | null>(null);
+function closeCollection(root: string) {
+  const unsaved = unsavedIn(root);
+  if (unsaved && closingRoot.value !== root) {
+    closingRoot.value = root;
+    flash(t(unsaved === 1 ? "1 unsaved request: press ✕ again to close without saving." : "{0} unsaved requests: press ✕ again to close without saving.", { 0: unsaved }));
+    setTimeout(() => closingRoot.value === root && (closingRoot.value = null), 4000);
+    return;
+  }
+  closingRoot.value = null;
+  const index = openOrder.value.findIndex((r) => sameRoot(r, root));
+  openOrder.value = openOrder.value.filter((r) => !sameRoot(r, root));
+  saveOpen();
+  const key = [...parked.keys()].find((r) => sameRoot(r, root));
+  if (key) {
+    parked.delete(key);
+    return;
+  }
+  // The active one: the next open collection takes its place.
+  const next = openOrder.value[Math.min(Math.max(index, 0), openOrder.value.length - 1)];
+  if (next && unpark([...parked.keys()].find((r) => sameRoot(r, next)) ?? next)) {
+    rememberRoot(next);
+    return;
+  }
+  workspace.value = null;
+  openTabs.value = [];
+  selectedId.value = "";
+  folderId.value = "";
+  saved.clear();
+  clearRecord(history);
+  clearRecord(historyPick);
+  environments.value = [];
+  try {
+    localStorage.removeItem(LAST_ROOT);
+  } catch {
+    /* nothing to forget */
+  }
+}
+
+/** For the sidebar: every open collection, the active one first in its place. */
+const openCollections = computed(() =>
+  openOrder.value
+    .map((root) => {
+      if (workspace.value && sameRoot(workspace.value.root, root))
+        return { root: workspace.value.root, name: workspace.value.name, tree: workspace.value.tree, active: true };
+      const p = [...parked.entries()].find(([r]) => sameRoot(r, root))?.[1];
+      return p ? { root: p.workspace.root, name: p.workspace.name, tree: p.workspace.tree, active: false } : null;
+    })
+    .filter((c): c is { root: string; name: string; tree: TreeNode[]; active: boolean } => !!c),
+);
+
+/** A request clicked in a collection that is not the active one. */
+function selectIn(root: string, entry: RequestEntry) {
+  activate(root);
+  void nextTick(() => select(entry));
+}
+
+/** Opens at start the collections that were open, the last used one active. */
+async function reopenCollections(last: string | null) {
+  let list: string[] = [];
+  try {
+    list = JSON.parse(localStorage.getItem(OPEN_ROOTS) ?? "[]");
+  } catch {
+    list = [];
+  }
+  if (!Array.isArray(list)) list = [];
+  if (last && !list.some((r) => sameRoot(r, last))) list.push(last);
+  for (const root of list) {
+    if (last && sameRoot(root, last)) continue;
+    try {
+      const ws = await backend.open(root);
+      const snaps: [string, string][] = [];
+      walk(ws.tree, (n) => n.type === "request" && snaps.push([n.id, snapshot(n)]));
+      parked.set(ws.root, {
+        workspace: ws,
+        saved: snaps,
+        selectedId: "",
+        folderId: "",
+        openTabs: [],
+        previewTab: null,
+        history: {},
+        historyPick: {},
+        editingFolder: null,
+        runnerFolder: null,
+        flowView: null,
+      });
+      openOrder.value = [...openOrder.value, ws.root];
+    } catch {
+      /* a folder that is gone: it is not opened again */
+    }
+  }
+  if (last) {
+    // Keep the active one in its place in the list.
+    const at = list.findIndex((r) => sameRoot(r, last));
+    await openRoot(last);
+    if (at >= 0 && workspace.value) {
+      const rest = openOrder.value.filter((r) => !sameRoot(r, workspace.value!.root));
+      rest.splice(Math.min(at, rest.length), 0, workspace.value.root);
+      openOrder.value = rest;
+    }
+  }
+  saveOpen();
 }
 
 async function openFolder() {
@@ -1169,6 +1383,8 @@ function select(entry: RequestEntry) {
   flowView.value = null;
   runnerFolder.value = null;
   selectedId.value = entry.id;
+  // Same id in another collection: the watch above does not fire.
+  showTab(entry.id);
   confirmDelete.value = false;
   folderId.value = entry.id.includes("/") ? entry.id.slice(0, entry.id.lastIndexOf("/")) : "";
 }
@@ -1351,7 +1567,8 @@ onMounted(async () => {
   window.addEventListener("paste", onPaste);
   info.value = await coreInfo();
   const last = backend.persistent ? localStorage.getItem(LAST_ROOT) : "memory";
-  if (last) await openRoot(last);
+  if (backend.persistent) await reopenCollections(last);
+  else if (last) await openRoot(last);
   void backend.onLinks?.((links) => {
     const last = links[links.length - 1];
     if (last) void followLink(last);
@@ -1397,11 +1614,16 @@ onBeforeUnmount(() => {
       v-show="sideView === 'collections'"
       ref="sidebar"
       :workspace="workspace"
+      :collections="openCollections"
+      :closing-root="closingRoot"
       :selected-id="selectedId"
       :folder-id="folderId"
       :dirty="dirty"
       :persistent="backend.persistent"
       @select="select"
+      @select-in="selectIn"
+      @activate="activate"
+      @close-collection="closeCollection"
       @folder="folderId = $event"
       @open="openFolder"
       @new-request="newRequest"
