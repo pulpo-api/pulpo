@@ -1573,6 +1573,9 @@ struct GitPanel {
     branches: Vec<String>,
     /// `None` before the first commit.
     changes: Option<pulpo_core::diff::CollectionDiff>,
+    /// Where it pushes, as `owner/repo` (and the full address).
+    remote: Option<String>,
+    remote_url: Option<String>,
 }
 
 async fn blocking<T: Send + 'static>(
@@ -1593,12 +1596,20 @@ async fn git_panel(root: String) -> Result<GitPanel, String> {
                 status,
                 branches: Vec::new(),
                 changes: None,
+                remote: None,
+                remote_url: None,
             });
         }
+        let remote_url = pulpo_core::git::remote_url(&root);
         Ok(GitPanel {
             branches: pulpo_core::git::branches(&root).unwrap_or_default(),
             changes: pulpo_core::diff::diff_refs(&root, "HEAD", None).ok(),
             status,
+            remote: remote_url
+                .as_deref()
+                .and_then(git_accounts::parse_remote)
+                .map(|r| r.path),
+            remote_url,
         })
     })
     .await

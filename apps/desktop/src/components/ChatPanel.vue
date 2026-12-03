@@ -8,6 +8,8 @@ import { conversations } from "../chatMemory";
 
 const props = defineProps<{
   root: string;
+  /** The collection this conversation and this AI belong to. */
+  collection: string;
   /** What the window shows now, for the app_* tools. */
   appState: () => unknown;
   /** A few lines about what is on screen, added to the AI's instructions. */
@@ -394,6 +396,11 @@ const keyHint = computed(() =>
       <button class="close-x" :title="$t('Close')" @click="emit('close')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg></button>
     </header>
 
+    <p class="which" :title="root">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7.5 12 4l8 3.5-8 3.5zM4 12l8 3.5 8-3.5M4 16.5 12 20l8-3.5" /></svg>
+      {{ $t("Collection") }}: <b>{{ collection }}</b>
+    </p>
+
     <p v-if="!available" class="note">{{ $t("The chat runs in the desktop app.") }}</p>
 
     <section v-if="showSettings && available && loaded" class="settings">
@@ -747,5 +754,30 @@ footer textarea {
   flex: 1;
   resize: vertical;
   font: inherit;
+}
+.which {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.which b {
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.which svg {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linejoin: round;
 }
 </style>

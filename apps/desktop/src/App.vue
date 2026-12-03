@@ -2194,6 +2194,7 @@ onBeforeUnmount(() => {
     <ChatPanel
       v-if="showChat && workspace"
       :root="workspace.root"
+      :collection="workspace.name"
       :app-state="screenState"
       :context="chatContext"
       :prefill="chatPrefill"
@@ -2223,6 +2224,7 @@ onBeforeUnmount(() => {
     <GitPanel
       v-if="showGit && workspace"
       ref="gitPanel"
+      :collection="workspace.name"
       @accounts="showGitAccounts = true"
       :root="workspace.root"
       :unsaved="dirty.size"

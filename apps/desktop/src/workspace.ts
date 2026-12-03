@@ -864,6 +864,9 @@ export interface CollectionDiff {
 }
 
 export interface GitPanel {
+  /** Where it pushes: `owner/repo`, and the full address. */
+  remote?: string | null;
+  remoteUrl?: string | null;
   status: {
     repo: boolean;
     branch: string;

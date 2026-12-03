@@ -3,7 +3,7 @@ import { t } from "../i18n";
 import { computed, onMounted, ref } from "vue";
 import { backend, type DiffItem, type GitAccount, type GitPanel } from "../workspace";
 
-const props = defineProps<{ root: string; unsaved: number; names: Record<string, string> }>();
+const props = defineProps<{ root: string; unsaved: number; names: Record<string, string>; collection: string }>();
 const emit = defineEmits<{ close: []; open: [id: string]; reload: []; accounts: [] }>();
 
 const panel = ref<GitPanel | null>(null);
@@ -114,6 +114,11 @@ const blockedByUnsaved = computed(() =>
       <header>
         <div>
           <h2>{{ $t("Git") }}</h2>
+          <p class="which" :title="panel?.remoteUrl ?? root">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7.5 12 4l8 3.5-8 3.5zM4 12l8 3.5 8-3.5M4 16.5 12 20l8-3.5" /></svg>
+            <b>{{ collection }}</b>
+            <template v-if="panel?.remote"> · {{ panel.remote }}</template>
+          </p>
           <p v-if="panel?.status.repo" class="sub">
             {{ $t("On") }} <b>{{ panel.status.branch }}</b>
             <template v-if="panel.status.upstream">
@@ -387,5 +392,24 @@ textarea {
   background: none;
   color: var(--accent);
   cursor: pointer;
+}
+.which {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 4px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.which b {
+  color: var(--text);
+}
+.which svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linejoin: round;
 }
 </style>
