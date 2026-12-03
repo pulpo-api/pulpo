@@ -171,7 +171,7 @@ const paletteItems = computed<PaletteItem[]>(() => {
   if (selected.value) {
     action("send", "Send the request", () => void send(), "Ctrl+Enter");
     action("save", "Save the request", () => void save(), "Ctrl+S");
-    action("close", "Close the tab", () => closeTab(selectedId.value), "Ctrl+W");
+    action("close", "Close the tab", () => closeShownTab(), "Ctrl+W");
     action("code", "Show the request as code", () => (showCode.value = true));
     action("curl", "Copy as curl", () => void copyCurl(selectedId.value));
   }
@@ -902,6 +902,11 @@ function showTab(id: string) {
 }
 watch(selectedId, showTab);
 
+function closeShownTab() {
+  const ws = workspace.value;
+  if (ws && selectedId.value) closeAnyTab({ root: ws.root, id: selectedId.value, active: true });
+}
+
 function pinTab(id: string) {
   if (previewTab.value === id) previewTab.value = null;
 }
@@ -930,10 +935,114 @@ function closeTab(id: string) {
 }
 
 function cycleTab(step: number) {
-  if (openTabs.value.length < 2) return;
-  const index = openTabs.value.indexOf(selectedId.value);
-  const next = (index + step + openTabs.value.length) % openTabs.value.length;
-  selectedId.value = openTabs.value[next];
+  const bar = tabBar.value;
+  if (bar.length < 2) return;
+  const index = bar.findIndex((t) => t.active && t.id === selectedId.value);
+  goToTab(bar[(index + step + bar.length) % bar.length]);
+}
+
+// ---- tabs of every open collection (B9.13, part 2): one order for all; each collection
+// keeps its own list (`openTabs` for the active one, the parked ones' saved lists)
+interface TabRef {
+  root: string;
+  id: string;
+}
+const tabOrder = ref<TabRef[]>([]);
+
+/** Brings the order in line with the active collection's tabs: a new tab takes the
+ * place of one that just left (the preview tab), else goes last. */
+function syncTabs() {
+  const ws = workspace.value;
+  if (!ws) return;
+  const current = openTabs.value;
+  const kept: TabRef[] = [];
+  let slot = -1;
+  for (const t of tabOrder.value) {
+    if (!sameRoot(t.root, ws.root) || current.includes(t.id)) kept.push(t);
+    else if (slot < 0) slot = kept.length;
+  }
+  for (const id of current) {
+    if (kept.some((t) => sameRoot(t.root, ws.root) && t.id === id)) continue;
+    if (slot >= 0) kept.splice(slot++, 0, { root: ws.root, id });
+    else kept.push({ root: ws.root, id });
+  }
+  tabOrder.value = kept;
+}
+watch([() => [...openTabs.value], () => workspace.value?.root], syncTabs);
+
+function findRequest(tree: TreeNode[], id: string): RequestNode | null {
+  let found: RequestNode | null = null;
+  walk(tree, (n) => {
+    if (!found && n.type === "request" && n.id === id) found = n;
+  });
+  return found;
+}
+
+/** What the tab bar shows: every collection's tabs, the collection named when several are open. */
+const tabBar = computed(() => {
+  const ws = workspace.value;
+  const out: { key: string; root: string; id: string; node: RequestNode; active: boolean; collection: string; preview: boolean; dirty: boolean }[] = [];
+  for (const t of tabOrder.value) {
+    if (ws && sameRoot(t.root, ws.root)) {
+      const node = requests.value.find((n) => n.id === t.id);
+      if (node) out.push({ key: `${ws.root}|${t.id}`, root: ws.root, id: t.id, node, active: true, collection: ws.name, preview: previewTab.value === t.id, dirty: dirty.value.has(t.id) });
+      continue;
+    }
+    const entry = [...parked.entries()].find(([r]) => sameRoot(r, t.root));
+    if (!entry) continue;
+    const [root, p] = entry;
+    if (!p.openTabs.includes(t.id)) continue;
+    const node = findRequest(p.workspace.tree, t.id);
+    if (!node) continue;
+    const before = p.saved.find(([id]) => id === t.id)?.[1];
+    out.push({ key: `${root}|${t.id}`, root, id: t.id, node, active: false, collection: p.workspace.name, preview: p.previewTab === t.id, dirty: before !== undefined && before !== snapshot(node) });
+  }
+  return out;
+});
+const severalOpen = computed(() => openOrder.value.length > 1);
+
+/** A tab: of the active collection, or of another one, which becomes the active one. */
+function goToTab(t: { root: string; id: string; active: boolean }) {
+  if (!t.active) activate(t.root);
+  editingFolder.value = null;
+  flowView.value = null;
+  runnerFolder.value = null;
+  selectedId.value = t.id;
+  folderId.value = t.id.includes("/") ? t.id.slice(0, t.id.lastIndexOf("/")) : "";
+}
+
+function pinAnyTab(t: { root: string; id: string; active: boolean }) {
+  if (t.active) return pinTab(t.id);
+  const p = [...parked.entries()].find(([r]) => sameRoot(r, t.root))?.[1];
+  if (p && p.previewTab === t.id) {
+    p.previewTab = null;
+    tabOrder.value = [...tabOrder.value];
+  }
+}
+
+/** Closes a tab of any collection; when the active collection runs out of tabs, the
+ * neighbour tab (maybe of another collection) is shown. */
+function closeAnyTab(t: { root: string; id: string; active: boolean }) {
+  const bar = tabBar.value;
+  const at = bar.findIndex((b) => sameRoot(b.root, t.root) && b.id === t.id);
+  if (!t.active) {
+    const p = [...parked.entries()].find(([r]) => sameRoot(r, t.root))?.[1];
+    if (p) {
+      p.openTabs = p.openTabs.filter((id) => id !== t.id);
+      if (p.previewTab === t.id) p.previewTab = null;
+      if (p.selectedId === t.id) p.selectedId = p.openTabs[0] ?? "";
+    }
+    tabOrder.value = tabOrder.value.filter((o) => !(sameRoot(o.root, t.root) && o.id === t.id));
+    return;
+  }
+  const wasShown = selectedId.value === t.id;
+  closeTab(t.id);
+  tabOrder.value = tabOrder.value.filter((o) => !(sameRoot(o.root, t.root) && o.id === t.id));
+  if (wasShown && !openTabs.value.length) {
+    const rest = bar.filter((b) => !(sameRoot(b.root, t.root) && b.id === t.id));
+    const next = rest[Math.min(at, rest.length - 1)];
+    if (next && !next.active) goToTab(next);
+  }
 }
 
 const folderName = computed(() => {
@@ -1117,6 +1226,7 @@ function closeCollection(root: string) {
   closingRoot.value = null;
   const index = openOrder.value.findIndex((r) => sameRoot(r, root));
   openOrder.value = openOrder.value.filter((r) => !sameRoot(r, root));
+  tabOrder.value = tabOrder.value.filter((t) => !sameRoot(t.root, root));
   saveOpen();
   const key = [...parked.keys()].find((r) => sameRoot(r, root));
   if (key) {
@@ -1552,7 +1662,7 @@ function onKey(event: KeyboardEvent) {
     sidebar.value?.focusSearch();
   } else if (key === "w") {
     event.preventDefault();
-    closeTab(selectedId.value);
+    closeShownTab();
   } else if (key === "tab") {
     event.preventDefault();
     cycleTab(event.shiftKey ? -1 : 1);
@@ -1703,22 +1813,23 @@ onBeforeUnmount(() => {
       <nav class="tabbar">
         <div class="tabs-scroll">
         <button
-          v-for="tab in tabs"
-          :key="tab.id"
+          v-for="t in tabBar"
+          :key="t.key"
           class="tab"
-          :class="{ on: tab.id === selectedId, preview: tab.id === previewTab }"
-          :title="tab.id === previewTab ? `${tab.id} · preview: double-click to keep it open` : tab.id"
-          @click="selectedId = tab.id"
-          @dblclick="pinTab(tab.id)"
+          :class="{ on: t.active && t.id === selectedId, preview: t.preview, other: !t.active }"
+          :title="(severalOpen ? `${t.collection} · ` : '') + (t.preview ? `${t.id} · preview: double-click to keep it open` : t.id)"
+          @click="goToTab(t)"
+          @dblclick="pinAnyTab(t)"
           @mousedown.middle.prevent
-          @mouseup.middle.prevent="closeTab(tab.id)"
+          @mouseup.middle.prevent="closeAnyTab(t)"
         >
-          <span class="badge" :class="`m-${tab.request.method.toLowerCase()}`">{{
-            isMqtt(tab.request) ? "MQTT" : tab.request.socketio ? "SIO" : isWebSocketUrl(tab.request.url) ? "WS" : /^\s*grpcs?:\/\//i.test(tab.request.url) ? "gRPC" : isEventStream(tab.request) ? "SSE" : tab.request.soap ? "SOAP" : tab.request.graphql ? "GQL" : tab.protocol === "http" ? tab.request.method : tab.protocol.toUpperCase().slice(0, 4)
+          <span v-if="severalOpen" class="tab-col">{{ t.collection }}</span>
+          <span class="badge" :class="`m-${t.node.request.method.toLowerCase()}`">{{
+            isMqtt(t.node.request) ? "MQTT" : t.node.request.socketio ? "SIO" : isWebSocketUrl(t.node.request.url) ? "WS" : /^\s*grpcs?:\/\//i.test(t.node.request.url) ? "gRPC" : isEventStream(t.node.request) ? "SSE" : t.node.request.soap ? "SOAP" : t.node.request.graphql ? "GQL" : t.node.protocol === "http" ? t.node.request.method : t.node.protocol.toUpperCase().slice(0, 4)
           }}</span>
-          <span class="tab-name">{{ tab.name }}</span>
-          <span v-if="dirty.has(tab.id)" class="dirty" :title="$t('Unsaved changes')"></span>
-          <span class="close" :title="$t('Close (Ctrl+W)')" @click.stop="closeTab(tab.id)">✕</span>
+          <span class="tab-name">{{ t.node.name }}</span>
+          <span v-if="t.dirty" class="dirty" :title="$t('Unsaved changes')"></span>
+          <span class="close" :title="$t('Close (Ctrl+W)')" @click.stop="closeAnyTab(t)">✕</span>
         </button>
         </div>
         <div class="bar-right">
@@ -2380,6 +2491,22 @@ main.has-rail {
 .mono {
   font-family: var(--mono, monospace);
   color: var(--text);
+}
+.tab-col {
+  max-width: 80px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--muted);
+}
+.tab.on .tab-col {
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 .tab {
   display: flex;
