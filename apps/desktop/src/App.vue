@@ -1001,6 +1001,41 @@ const tabBar = computed(() => {
 });
 const severalOpen = computed(() => openOrder.value.length > 1);
 
+// ---- the tabs come back when Pulpo starts again: their order, and the request in front
+// in each collection
+const OPEN_TABS = "pulpo.openTabs";
+interface SavedTabs {
+  order: TabRef[];
+  selected: Record<string, string>;
+}
+function readSavedTabs(): SavedTabs {
+  try {
+    const value = JSON.parse(localStorage.getItem(OPEN_TABS) ?? "null");
+    if (value && Array.isArray(value.order) && typeof value.selected === "object") return value as SavedTabs;
+  } catch {
+    /* nothing saved */
+  }
+  return { order: [], selected: {} };
+}
+let tabsTimer: ReturnType<typeof setTimeout> | undefined;
+/** Off while the collections open at start, so the half-restored state is not saved. */
+let restoringTabs = false;
+function saveTabs() {
+  if (restoringTabs || !backend.persistent) return;
+  clearTimeout(tabsTimer);
+  tabsTimer = setTimeout(() => {
+    const selected: Record<string, string> = {};
+    if (workspace.value && selectedId.value) selected[workspace.value.root] = selectedId.value;
+    for (const [root, p] of parked) if (p.selectedId) selected[root] = p.selectedId;
+    try {
+      localStorage.setItem(OPEN_TABS, JSON.stringify({ order: tabOrder.value, selected }));
+    } catch {
+      /* only this session */
+    }
+  }, 300);
+}
+watch([tabOrder, selectedId], saveTabs);
+
 /** A tab: of the active collection, or of another one, which becomes the active one. */
 function goToTab(t: { root: string; id: string; active: boolean }) {
   if (!t.active) activate(t.root);
@@ -1274,6 +1309,15 @@ function selectIn(root: string, entry: RequestEntry) {
 
 /** Opens at start the collections that were open, the last used one active. */
 async function reopenCollections(last: string | null) {
+  restoringTabs = true;
+  const savedTabs = readSavedTabs();
+  const tabsOf = (root: string, tree: TreeNode[]) =>
+    savedTabs.order.filter((t) => sameRoot(t.root, root) && findRequest(tree, t.id)).map((t) => t.id);
+  const selectedOf = (root: string, tabs: string[]) => {
+    const key = Object.keys(savedTabs.selected).find((r) => sameRoot(r, root));
+    const id = key ? savedTabs.selected[key] : "";
+    return tabs.includes(id) ? id : (tabs[0] ?? "");
+  };
   let list: string[] = [];
   try {
     list = JSON.parse(localStorage.getItem(OPEN_ROOTS) ?? "[]");
@@ -1288,12 +1332,13 @@ async function reopenCollections(last: string | null) {
       const ws = await backend.open(root);
       const snaps: [string, string][] = [];
       walk(ws.tree, (n) => n.type === "request" && snaps.push([n.id, snapshot(n)]));
+      const tabs = tabsOf(ws.root, ws.tree);
       parked.set(ws.root, {
         workspace: ws,
         saved: snaps,
-        selectedId: "",
+        selectedId: selectedOf(ws.root, tabs),
         folderId: "",
-        openTabs: [],
+        openTabs: tabs,
         previewTab: null,
         history: {},
         historyPick: {},
@@ -1310,13 +1355,33 @@ async function reopenCollections(last: string | null) {
     // Keep the active one in its place in the list.
     const at = list.findIndex((r) => sameRoot(r, last));
     await openRoot(last);
+    if (workspace.value) {
+      const tabs = tabsOf(workspace.value.root, workspace.value.tree);
+      if (tabs.length) {
+        previewTab.value = null;
+        openTabs.value = tabs;
+        const id = selectedOf(workspace.value.root, tabs);
+        selectedId.value = id;
+        folderId.value = id.includes("/") ? id.slice(0, id.lastIndexOf("/")) : "";
+      }
+    }
     if (at >= 0 && workspace.value) {
       const rest = openOrder.value.filter((r) => !sameRoot(r, workspace.value!.root));
       rest.splice(Math.min(at, rest.length), 0, workspace.value.root);
       openOrder.value = rest;
     }
   }
+  // The saved order of the tabs, for the collections that opened.
+  const known = (t: TabRef) =>
+    (workspace.value && sameRoot(t.root, workspace.value.root) && openTabs.value.includes(t.id)) ||
+    [...parked.entries()].some(([r, p]) => sameRoot(r, t.root) && p.openTabs.includes(t.id));
+  tabOrder.value = savedTabs.order
+    .filter(known)
+    .map((t) => ({ root: workspace.value && sameRoot(t.root, workspace.value.root) ? workspace.value.root : ([...parked.keys()].find((r) => sameRoot(r, t.root)) ?? t.root), id: t.id }));
+  syncTabs();
+  restoringTabs = false;
   saveOpen();
+  saveTabs();
 }
 
 async function openFolder() {
