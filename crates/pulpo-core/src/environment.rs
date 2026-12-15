@@ -66,8 +66,80 @@ impl SecretStore for MemoryStore {
 
 /// Key of a secret in the store. The workspace path keeps two checkouts apart.
 pub fn secret_key(root: &Path, environment_id: &str, variable: &str) -> String {
-    let root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    format!("{}|{environment_id}|{variable}", root.display())
+    let (path, _) = key_root(root);
+    format!("{path}|{environment_id}|{variable}")
+}
+
+/// The canonical path of the workspace as people write it, and, on Windows, the form
+/// keys had before (with the `\\?\` prefix of canonical paths), so old secrets are found.
+fn key_root(root: &Path) -> (String, Option<String>) {
+    let shown = fs::canonicalize(root)
+        .unwrap_or_else(|_| root.to_path_buf())
+        .display()
+        .to_string();
+    let plain = plain_path(&shown);
+    let legacy = (plain != shown).then_some(shown);
+    (plain, legacy)
+}
+
+/// `\\?\C:\x` → `C:\x`, `\\?\UNC\server\share` → `\\server\share`.
+fn plain_path(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = path.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        path.to_string()
+    }
+}
+
+/// Reads a secret; one saved under the old key form moves to the new one.
+pub fn read_secret(
+    store: &dyn SecretStore,
+    root: &Path,
+    environment_id: &str,
+    variable: &str,
+) -> Result<Option<String>, String> {
+    let (path, legacy) = key_root(root);
+    let legacy = legacy.map(|l| format!("{l}|{environment_id}|{variable}"));
+    read_moving(
+        store,
+        &format!("{path}|{environment_id}|{variable}"),
+        legacy.as_deref(),
+    )
+}
+
+fn read_moving(
+    store: &dyn SecretStore,
+    key: &str,
+    legacy: Option<&str>,
+) -> Result<Option<String>, String> {
+    if let Some(value) = store.get(key)? {
+        return Ok(Some(value));
+    }
+    let Some(old) = legacy else { return Ok(None) };
+    let Some(value) = store.get(old)? else {
+        return Ok(None);
+    };
+    if store.set(key, &value).is_ok() {
+        let _ = store.delete(old);
+    }
+    Ok(Some(value))
+}
+
+/// Forgets a secret under both key forms.
+pub fn forget_secret(
+    store: &dyn SecretStore,
+    root: &Path,
+    environment_id: &str,
+    variable: &str,
+) -> Result<(), String> {
+    let (path, legacy) = key_root(root);
+    store.delete(&format!("{path}|{environment_id}|{variable}"))?;
+    if let Some(l) = legacy {
+        let _ = store.delete(&format!("{l}|{environment_id}|{variable}"));
+    }
+    Ok(())
 }
 
 /// Environment variable that overrides a secret, handy in CI: `PULPO_SECRET_<NAME>`.
@@ -199,7 +271,7 @@ pub fn load_environment(
         let (value, has_value) = if var.secret {
             // A keychain that cannot be reached (CI runners, headless Linux) counts as
             // "no value stored", so PULPO_SECRET_<NAME> overrides still work.
-            let stored = store.get(&secret_key(root, id, &var.name)).unwrap_or(None);
+            let stored = read_secret(store, root, id, &var.name).unwrap_or(None);
             let has_value = stored.is_some();
             (
                 if with_secrets {
@@ -309,9 +381,7 @@ pub fn save_environment(
     }
     for name in previous_secrets {
         if !env.variables.iter().any(|v| v.secret && v.name == name) {
-            store
-                .delete(&secret_key(root, &env.id, &name))
-                .map_err(store_error)?;
+            forget_secret(store, root, &env.id, &name).map_err(store_error)?;
         }
     }
 
@@ -354,9 +424,7 @@ pub fn delete_environment(
         .into_iter()
         .filter(|v| v.secret)
     {
-        store
-            .delete(&secret_key(root, id, &var.name))
-            .map_err(store_error)?;
+        forget_secret(store, root, id, &var.name).map_err(store_error)?;
     }
     fs::remove_file(&path).map_err(|e| io_error(&path, e))
 }
@@ -433,6 +501,24 @@ pub fn variables_for(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn keychain_keys_drop_the_windows_prefix_and_old_ones_move_over() {
+        assert_eq!(plain_path(r"\\?\C:\api"), r"C:\api");
+        assert_eq!(plain_path(r"\\?\UNC\nas\share"), r"\\nas\share");
+        assert_eq!(plain_path("/home/ana/api"), "/home/ana/api");
+        let store = MemoryStore::default();
+        store.set(r"\\?\C:\api|dev|token", "s3cret").unwrap();
+        let moved =
+            read_moving(&store, r"C:\api|dev|token", Some(r"\\?\C:\api|dev|token")).unwrap();
+        assert_eq!(moved.as_deref(), Some("s3cret"));
+        assert_eq!(
+            store.get(r"C:\api|dev|token").unwrap().as_deref(),
+            Some("s3cret")
+        );
+        assert_eq!(store.get(r"\\?\C:\api|dev|token").unwrap(), None);
+        assert_eq!(read_moving(&store, "x", None).unwrap(), None);
+    }
+
     use super::*;
     use crate::collection::init_workspace;
 

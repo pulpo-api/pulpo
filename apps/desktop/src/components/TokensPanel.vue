@@ -10,6 +10,8 @@ const props = defineProps<{
   environmentName: string;
   /** Request id -> name, to show who uses each token. */
   names: Record<string, string>;
+  /** Requests with unsaved edits: who uses a token is read from the saved files. */
+  unsaved?: number;
 }>();
 const emit = defineEmits<{ close: []; open: [id: string] }>();
 
@@ -149,6 +151,7 @@ function shortUrl(url: string): string {
                 {{ names[id] ?? id }}
               </button>
             </template>
+            <template v-else-if="unsaved">{{ $t("No saved request uses these settings. If one of your unsaved requests does, save it (Ctrl+S) to see it here.") }}</template>
             <template v-else>{{ $t("No request uses these settings any more: it can only be forgotten.") }}</template>
           </div>
         </article>

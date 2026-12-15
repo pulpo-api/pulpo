@@ -13,14 +13,19 @@ const busy = ref("");
 const message = ref("");
 const newBranch = ref("");
 const available = computed(() => !!backend.gitPanel);
+/** git can take a second or two on Windows: say so instead of showing the old state. */
+const refreshing = ref(false);
 
 async function load() {
   if (!backend.gitPanel) return;
+  refreshing.value = true;
   try {
     panel.value = await backend.gitPanel(props.root);
     problem.value = "";
   } catch (e) {
     problem.value = String(e);
+  } finally {
+    refreshing.value = false;
   }
 }
 onMounted(load);
@@ -124,8 +129,8 @@ async function run(label: string, work: () => Promise<string | void>, reload = f
   } catch (e) {
     problem.value = String(e);
   }
-  busy.value = "";
   await load();
+  busy.value = "";
 }
 
 function commit() {
@@ -155,7 +160,7 @@ const blockedByUnsaved = computed(() =>
     <section class="card panel" role="dialog" :aria-label="$t('Git')">
       <header>
         <div>
-          <h2>{{ $t("Git") }}</h2>
+          <h2>{{ $t("Git") }} <span v-if="refreshing" class="refreshing muted">{{ $t("Refreshing…") }}</span></h2>
           <p class="which" :title="panel?.remoteUrl ?? root">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7.5 12 4l8 3.5-8 3.5zM4 12l8 3.5 8-3.5M4 16.5 12 20l8-3.5" /></svg>
             <b>{{ collection }}</b>
@@ -532,5 +537,16 @@ textarea {
 }
 .connect .small {
   font-size: 12px;
+}
+.refreshing {
+  font-size: 12px;
+  font-weight: 400;
+  margin-left: 6px;
+  animation: pulse 1.2s ease-in-out infinite;
+}
+@keyframes pulse {
+  50% {
+    opacity: 0.4;
+  }
 }
 </style>

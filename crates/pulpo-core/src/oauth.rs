@@ -275,10 +275,9 @@ fn read_secrets(
 ) -> Option<Secrets> {
     let mut text = String::new();
     for part in 0..parts {
+        let name = format!("oauth:{key}:{part}");
         text.push_str(
-            &store
-                .get(&part_key(root, environment_id, key, part))
-                .ok()??,
+            &environment::read_secret(store, root, &env_key(environment_id), &name).ok()??,
         );
     }
     serde_json::from_str(&text).ok()
@@ -292,7 +291,12 @@ fn delete_parts(
     parts: std::ops::Range<usize>,
 ) -> Result<(), String> {
     for part in parts {
-        store.delete(&part_key(root, environment_id, key, part))?;
+        environment::forget_secret(
+            store,
+            root,
+            &env_key(environment_id),
+            &format!("oauth:{key}:{part}"),
+        )?;
     }
     Ok(())
 }

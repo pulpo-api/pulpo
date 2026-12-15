@@ -659,6 +659,8 @@ fn openapi(
     let mut servers: Vec<String> = Vec::new();
     let mut schemes: Map<String, Value> = Map::new();
     let mut operation_ids: Vec<String> = Vec::new();
+    // Which server each operation calls: with several services, each says its own.
+    let mut placed: Vec<(String, String, String)> = Vec::new();
 
     fn walk<'a>(
         nodes: &'a [TreeNode],
@@ -687,19 +689,29 @@ fn openapi(
         let (auth, headers) = inherited.apply(r);
         let (server, path, path_params) = split_url(&r.url);
         if !server.is_empty() && !servers.contains(&server) {
-            servers.push(server);
+            servers.push(server.clone());
         }
         let method = r.method.to_string().to_ascii_lowercase();
         let path_item = paths
             .entry(path.clone())
             .or_insert_with(|| Value::Object(Map::new()));
         if path_item.get(&method).is_some() {
-            warnings.push(format!(
-                "{}: {} {path} is already in the document; skipped",
-                entry.name, r.method
-            ));
+            let other = placed
+                .iter()
+                .find(|(p, m, _)| p == &path && m == &method)
+                .map(|(_, _, s)| s.clone())
+                .unwrap_or_default();
+            warnings.push(if other != server && !other.is_empty() && !server.is_empty() {
+                format!(
+                    "{}: {} {path} of {server} is already in the document (from {other}); skipped. Export each service's folder on its own to keep both",
+                    entry.name, r.method
+                )
+            } else {
+                format!("{}: {} {path} is already in the document; skipped", entry.name, r.method)
+            });
             continue;
         }
+        placed.push((path.clone(), method.clone(), server.clone()));
         let mut id = collection::slugify(&entry.name).replace('-', "_");
         if id.is_empty() {
             id = method.clone();
@@ -866,24 +878,27 @@ fn openapi(
         "openapi": "3.0.3",
         "info": { "title": name, "version": "1.0.0" },
     });
+    let server_value = |s: &String| {
+        if let Some(var) = s.strip_prefix('{').and_then(|v| v.strip_suffix('}')) {
+            let mut variables = Map::new();
+            variables.insert(
+                var.to_string(),
+                json!({ "default": default_for(var), "description": format!("The {{{{{var}}}}} variable of your environments") }),
+            );
+            json!({ "url": s, "variables": variables })
+        } else {
+            json!({ "url": s })
+        }
+    };
     if !servers.is_empty() {
-        document["servers"] = Value::Array(
-            servers
-                .iter()
-                .map(|s| {
-                    if let Some(var) = s.strip_prefix('{').and_then(|v| v.strip_suffix('}')) {
-                        let mut variables = Map::new();
-                        variables.insert(
-                            var.to_string(),
-                            json!({ "default": default_for(var), "description": format!("The {{{{{var}}}}} variable of your environments") }),
-                        );
-                        json!({ "url": s, "variables": variables })
-                    } else {
-                        json!({ "url": s })
-                    }
-                })
-                .collect(),
-        );
+        document["servers"] = Value::Array(servers.iter().map(server_value).collect());
+    }
+    if servers.len() > 1 {
+        for (path, method, server) in placed.iter().filter(|(_, _, s)| !s.is_empty()) {
+            if let Some(op) = paths.get_mut(path).and_then(|item| item.get_mut(method)) {
+                op["servers"] = json!([server_value(server)]);
+            }
+        }
     }
     document["paths"] = Value::Object(paths);
     if !schemes.is_empty() {
@@ -1078,6 +1093,37 @@ mod tests {
         };
         assert_eq!(request.body.as_deref(), Some("{\"name\": \"Ana\"}"));
         assert_eq!(request.path_params[0].value, "7");
+    }
+
+    #[test]
+    fn openapi_of_several_services_says_each_operation_server_and_why_a_route_is_left_out() {
+        let ws = tempfile::tempdir().unwrap();
+        collection::init_workspace(ws.path(), "Services").unwrap();
+        let a = collection::create_folder(ws.path(), "", "Users").unwrap();
+        let b = collection::create_folder(ws.path(), "", "Orders").unwrap();
+        for (folder, name, url) in [
+            (&a, "Users health", "{{users}}/"),
+            (&a, "List users", "{{users}}/users"),
+            (&b, "Orders health", "{{orders}}/"),
+        ] {
+            let mut e = collection::create_request(ws.path(), folder, name).unwrap();
+            e.request.url = url.into();
+            collection::save_request(ws.path(), &e).unwrap();
+        }
+        let out = export(ws.path(), "", ExportFormat::OpenApi).unwrap();
+        let doc: Value = serde_norway::from_str(&out.text).unwrap();
+        assert_eq!(
+            doc["paths"]["/users"]["get"]["servers"][0]["url"],
+            "{users}"
+        );
+        assert_eq!(doc["paths"]["/"]["get"]["servers"][0]["url"], "{users}");
+        assert!(
+            out.warnings.iter().any(|w| w.contains("Orders health")
+                && w.contains("from {users}")
+                && w.contains("folder")),
+            "{:?}",
+            out.warnings
+        );
     }
 
     #[test]

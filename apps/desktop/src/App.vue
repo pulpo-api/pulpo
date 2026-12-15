@@ -2184,6 +2184,7 @@ onBeforeUnmount(() => {
       :environment-id="activeEnvId"
       :environment-name="environments.find((e) => e.id === activeEnvId)?.name ?? ''"
       :names="requestNames"
+      :unsaved="dirty.size"
       @open="openFromTokens"
       @close="showTokens = false"
     />
