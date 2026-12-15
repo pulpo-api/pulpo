@@ -115,6 +115,9 @@ COMMANDS:
                http://localhost:8899, Pulpo forwards to URL and prints every call.
                --har keeps them in a HAR file; --name saves them as requests and
                a flow when you press Ctrl+C. CORS is opened for local front ends.
+    account [list | use ACCOUNT | use --none] [-w DIR]
+               Git accounts (added in the app: browser, code or token) and the
+               one this collection pulls, pushes and commits with.
     history [QUERY] [-w DIR] [-n N] [--clear]
                What the app sent, newest first (.pulpo/history.jsonl, local):
                time, status, method, request and environment.
@@ -188,6 +191,7 @@ fn main() -> ExitCode {
         Some("mcp") => run_mcp(&args[1..]),
         Some("flow") => run_flow_command(&args[1..]),
         Some("history") => run_history(&args[1..]),
+        Some("account") => run_account(&args[1..]),
         Some("capture") => run_capture(&args[1..]),
         Some("plugins") => run_plugins(&args[1..]),
         Some("scan") => run_scan(&args[1..]),
@@ -369,6 +373,114 @@ fn run_capture(args: &[String]) -> ExitCode {
         };
     }
     ExitCode::SUCCESS
+}
+
+fn run_account(args: &[String]) -> ExitCode {
+    use pulpo_core::git_accounts;
+    let mut dir = PathBuf::from(".");
+    let mut words: Vec<String> = Vec::new();
+    let mut none = false;
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "-w" | "--workspace" => match rest.next() {
+                Some(d) => dir = PathBuf::from(d),
+                None => return usage_error("account: -w needs a DIR"),
+            },
+            "--none" => none = true,
+            other if !other.starts_with('-') => words.push(other.to_string()),
+            _ => {
+                return usage_error("account: expected [list | use ACCOUNT | use --none] [-w DIR]")
+            }
+        }
+    }
+    let Some(config) = git_accounts::app_config_dir() else {
+        eprintln!("error: cannot find the app's config folder");
+        return ExitCode::FAILURE;
+    };
+    let accounts = git_accounts::load(&config);
+    let current = git_accounts::for_workspace(&dir);
+    match words.first().map(String::as_str) {
+        None | Some("list") => {
+            if accounts.is_empty() {
+                println!("No git accounts yet: add them in the app (Settings → Git accounts). Git uses its own credentials.");
+                return ExitCode::SUCCESS;
+            }
+            for a in &accounts {
+                let mark = if current.as_deref() == Some(a.id.as_str()) {
+                    "*"
+                } else {
+                    " "
+                };
+                let how = match a.source {
+                    git_accounts::TokenSource::Keychain => "token",
+                    git_accounts::TokenSource::CredentialManager => "Credential Manager",
+                    git_accounts::TokenSource::OAuth => "code",
+                };
+                println!(
+                    "{mark} {:<24} {:<16} {} <{}> · {how}",
+                    a.login, a.host, a.name, a.email
+                );
+            }
+            if current.is_none() {
+                println!("This collection uses git's own credentials (pulpo account use ACCOUNT to pick one).");
+            }
+            ExitCode::SUCCESS
+        }
+        Some("use") => {
+            if none {
+                return match git_accounts::set_for_workspace(&dir, None) {
+                    Ok(()) => {
+                        println!("This collection uses git's own credentials again.");
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        ExitCode::FAILURE
+                    }
+                };
+            }
+            let Some(wanted) = words.get(1) else {
+                return usage_error(
+                    "account use: name the account (its login, login@host or id), or --none",
+                );
+            };
+            let matches: Vec<&git_accounts::GitAccount> = accounts
+                .iter()
+                .filter(|a| {
+                    &a.id == wanted
+                        || &a.login == wanted
+                        || format!("{}@{}", a.login, a.host) == *wanted
+                })
+                .collect();
+            match matches.as_slice() {
+                [a] => match git_accounts::set_for_workspace(&dir, Some(&a.id)) {
+                    Ok(()) => {
+                        println!(
+                            "This collection now pulls, pushes and commits as {} ({} <{}>).",
+                            a.label(),
+                            a.name,
+                            a.email
+                        );
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        ExitCode::FAILURE
+                    }
+                },
+                [] => {
+                    eprintln!("error: no git account `{wanted}` (pulpo account list)");
+                    ExitCode::FAILURE
+                }
+                _ => {
+                    eprintln!("error: `{wanted}` matches several accounts: write login@host");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Some(other) => usage_error(&format!("account: unknown action {other}")),
+    }
 }
 
 fn run_history(args: &[String]) -> ExitCode {

@@ -14,6 +14,27 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const ACCOUNTS_FILE: &str = "git-accounts.json";
+
+/// The desktop app's config folder (its bundle id), so the CLI sees the same accounts:
+/// `%APPDATA%\\io.github.pulpo-api`, `~/Library/Application Support/io.github.pulpo-api`
+/// or `$XDG_CONFIG_HOME/io.github.pulpo-api` (`~/.config/…`).
+pub fn app_config_dir() -> Option<PathBuf> {
+    const ID: &str = "io.github.pulpo-api";
+    let env = |k: &str| {
+        std::env::var_os(k)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    if cfg!(windows) {
+        env("APPDATA").map(|d| d.join(ID))
+    } else if cfg!(target_os = "macos") {
+        env("HOME").map(|h| h.join("Library/Application Support").join(ID))
+    } else {
+        env("XDG_CONFIG_HOME")
+            .or_else(|| env("HOME").map(|h| h.join(".config")))
+            .map(|d| d.join(ID))
+    }
+}
 const WORKSPACE_FILE: &str = "git.json";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
