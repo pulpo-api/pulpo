@@ -10,6 +10,8 @@ const props = defineProps<{
   root: string;
   /** The collection this conversation and this AI belong to. */
   collection: string;
+  /** The AIs its team allows (`ai.allowed` in pulpo.yaml); empty: any. */
+  allowed?: string[];
   /** What the window shows now, for the app_* tools. */
   appState: () => unknown;
   /** A few lines about what is on screen, added to the AI's instructions. */
@@ -84,8 +86,20 @@ const hasKey = ref(false);
 const keyInput = ref("");
 const loaded = ref(false);
 const available = computed(() => !!backend.chatComplete);
+/** Whether the collection's team lets it go to this AI (`local` = Ollama or LM Studio). */
+function isAllowed(c: AiConnection | null): boolean {
+  const list = props.allowed ?? [];
+  if (!list.length || !c) return true;
+  return list.includes(c.preset) || (list.includes("local") && ["ollama", "lmstudio"].includes(c.preset));
+}
+const allowedText = computed(() => (props.allowed ?? []).join(", "));
 const ready = computed(
-  () => !!provider.value && !!provider.value.baseUrl && !!provider.value.model && (preset.value.key !== "yes" || hasKey.value),
+  () =>
+    !!provider.value &&
+    !!provider.value.baseUrl &&
+    !!provider.value.model &&
+    (preset.value.key !== "yes" || hasKey.value) &&
+    isAllowed(current.value),
 );
 
 function newId(): string {
@@ -412,11 +426,16 @@ const keyHint = computed(() =>
         <span class="key-row">
           <select :value="currentId ?? ''" @change="useConnection(($event.target as HTMLSelectElement).value || null)">
             <option value="">{{ $t("— choose one —") }}</option>
-            <option v-for="c in connections" :key="c.id" :value="c.id">{{ c.provider.model ? `${c.name} · ${c.provider.model}` : c.name }}</option>
+            <option v-for="c in connections" :key="c.id" :value="c.id" :disabled="!isAllowed(c)">
+              {{ (c.provider.model ? `${c.name} · ${c.provider.model}` : c.name) + (isAllowed(c) ? "" : ` (${$t("not allowed here")})`) }}
+            </option>
           </select>
           <button class="ghost" :title="$t('A new AI connection, e.g. the key of another company')" @click="addConnection">+ {{ $t("New") }}</button>
         </span>
       </label>
+      <p v-if="allowed?.length" class="small" :class="isAllowed(current) ? 'muted' : 'danger-text'">
+        {{ $t("Its team allows only: {0} (ai.allowed in pulpo.yaml).", { 0: allowedText }) }}
+      </p>
       <p v-if="!current" class="muted small">
         {{ connections.length ? $t("Choose which of your AIs helps with this collection, or add one.") : $t("Add your first AI: + New.") }}
       </p>

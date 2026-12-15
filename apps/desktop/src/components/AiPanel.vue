@@ -25,7 +25,7 @@ const line = computed(() => [server.value.command, ...server.value.args].map(quo
 const config = (key: string, entry: object) =>
   `{\n  "${key}": {\n    "pulpo": ${JSON.stringify(entry).replace(/":/g, '": ').replace(/,"/g, ', "')}\n  }\n}`;
 
-const clients = computed(() => [
+const allClients = computed(() => [
   { id: "claude", name: "Claude Code", hint: "", text: `claude mcp add pulpo -- ${line.value}` },
   { id: "codex", name: "Codex CLI", hint: "", text: `codex mcp add pulpo -- ${line.value}` },
   {
@@ -41,6 +41,16 @@ const clients = computed(() => [
     text: config("mcpServers", server.value),
   },
 ]);
+
+/** `ai.client` of pulpo.yaml names the app the team uses: it goes first, marked. */
+const recommended = computed(() => {
+  const want = (props.workspace.aiClient ?? "").trim().toLowerCase();
+  if (!want) return "";
+  return allClients.value.find((c) => c.id === want || c.name.toLowerCase().includes(want))?.id ?? "";
+});
+const clients = computed(() =>
+  [...allClients.value].sort((a, b) => Number(b.id === recommended.value) - Number(a.id === recommended.value)),
+);
 
 async function copy(id: string, text: string) {
   try {
@@ -68,9 +78,10 @@ async function copy(id: string, text: string) {
 
       <h3>{{ $t("1. Connect your AI") }}</h3>
       <p class="muted small">{{ $t("Add Pulpo once to the AI you use, with the line or the settings below.") }}</p>
-      <div v-for="c in clients" :key="c.id" class="client">
+      <div v-for="c in clients" :key="c.id" class="client" :class="{ recommended: c.id === recommended }">
         <div class="client-head">
           <strong>{{ c.name }}</strong>
+          <span v-if="c.id === recommended" class="badge">{{ $t("Recommended for this collection") }}</span>
           <span v-if="c.hint" class="muted small"><code>{{ c.hint }}</code></span>
           <button class="ghost small" @click="copy(c.id, c.text)">{{ copied === c.id ? $t("Copied") : $t("Copy") }}</button>
         </div>
@@ -163,5 +174,15 @@ pre {
 .note {
   font-size: 12px;
   margin: 0;
+}
+.client.recommended {
+  border-color: var(--accent);
+}
+.badge {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
 }
 </style>

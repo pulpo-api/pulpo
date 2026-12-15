@@ -209,6 +209,10 @@ export interface Workspace {
   root: string;
   name: string;
   tree: TreeNode[];
+  /** The AIs the team lets this collection use (`ai.allowed` in pulpo.yaml); empty: any. */
+  aiAllowed?: string[];
+  /** The AI app its team recommends (`ai.client` in pulpo.yaml). */
+  aiClient?: string | null;
   /** Auth for every request unless a folder or the request sets its own. */
   auth?: Auth | null;
   /** Settings for every request unless a folder or the request sets them. */

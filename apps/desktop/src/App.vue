@@ -2260,6 +2260,7 @@ onBeforeUnmount(() => {
       v-if="showChat && workspace"
       :root="workspace.root"
       :collection="workspace.name"
+      :allowed="workspace.aiAllowed ?? []"
       :app-state="screenState"
       :context="chatContext"
       :prefill="chatPrefill"

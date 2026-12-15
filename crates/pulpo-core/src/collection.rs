@@ -295,6 +295,12 @@ pub struct Workspace {
     /// Headers every request sends, unless a folder or the request sets the same one.
     #[serde(default)]
     pub headers: Vec<Header>,
+    /// The AIs the team lets this collection use (`ai.allowed` of `pulpo.yaml`); empty: any.
+    #[serde(default)]
+    pub ai_allowed: Vec<String>,
+    /// The AI app its team recommends (`ai.client`), shown first in the ✦ panel.
+    #[serde(default)]
+    pub ai_client: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -340,6 +346,8 @@ struct WorkspaceFileV1 {
     settings: Settings,
     #[serde(default)]
     source: Option<String>,
+    #[serde(default)]
+    ai: Option<AiPolicy>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -647,8 +655,21 @@ fn meta_yaml(meta: &FolderMeta) -> String {
         .as_ref()
         .map(|s| format!("source: {}\n", quote(s)))
         .unwrap_or_default();
+    let ai = meta
+        .ai
+        .as_ref()
+        .map(|p| {
+            let list: Vec<String> = p.allowed.iter().map(|a| quote(a)).collect();
+            let client = p
+                .client
+                .as_ref()
+                .map(|c| format!("  client: {}\n", quote(c)))
+                .unwrap_or_default();
+            format!("ai:\n  allowed: [{}]\n{client}", list.join(", "))
+        })
+        .unwrap_or_default();
     format!(
-        "version: {FORMAT_VERSION}\nname: {}\n{source}{}{}{}",
+        "version: {FORMAT_VERSION}\nname: {}\n{source}{ai}{}{}{}",
         quote(&meta.name),
         headers_yaml(&meta.headers),
         auth_yaml(meta.auth.as_ref()),
@@ -945,6 +966,9 @@ pub fn save_folder_scripts(
 #[serde(rename_all = "camelCase")]
 pub struct FolderMeta {
     pub name: String,
+    /// Only in `pulpo.yaml`: which AIs the team lets the collection use (shared in git).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai: Option<AiPolicy>,
     #[serde(default)]
     pub headers: Vec<Header>,
     #[serde(default)]
@@ -957,6 +981,23 @@ pub struct FolderMeta {
     pub source: Option<String>,
 }
 
+/// The AIs a collection may be sent to, written by the team in `pulpo.yaml`:
+/// `ai: { allowed: [local, anthropic] }`. Values are the app's AI presets (`ollama`,
+/// `lmstudio`, `anthropic`, `openai`, `gemini`, `mistral`, `deepseek`, `groq`,
+/// `openrouter`, `custom`) and `local` for the models on the person's computer.
+/// Empty or absent: any.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AiPolicy {
+    #[serde(default)]
+    pub allowed: Vec<String>,
+    /// The AI app the team works with for this collection (`claude`, `codex`, `vscode`,
+    /// `cursor`, `gemini`…): the ✦ panel shows it first. For subscriptions without an API
+    /// key (Claude Pro/Max, Gemini), the way in is that app with `pulpo mcp`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<String>,
+}
+
 /// Reads a folder's meta (`""` = the workspace). A folder without `_folder.yaml` is named
 /// after its directory.
 pub(crate) fn read_meta(root: &Path, folder_id: &str) -> Result<FolderMeta, CollectionError> {
@@ -965,6 +1006,7 @@ pub(crate) fn read_meta(root: &Path, folder_id: &str) -> Result<FolderMeta, Coll
         let parsed: WorkspaceFileV1 = parse_yaml(&file)?;
         return Ok(FolderMeta {
             name: parsed.name,
+            ai: parsed.ai,
             headers: parsed.headers,
             auth: parsed.auth,
             settings: parsed.settings,
@@ -988,6 +1030,7 @@ pub(crate) fn read_meta(root: &Path, folder_id: &str) -> Result<FolderMeta, Coll
     let parsed: FolderFileV1 = parse_yaml(&file)?;
     Ok(FolderMeta {
         name: parsed.name,
+        ai: None,
         headers: parsed.headers,
         auth: parsed.auth,
         settings: parsed.settings,
@@ -1038,6 +1081,7 @@ pub fn save_folder_meta(
         &FolderMeta {
             name: current.name,
             source: current.source,
+            ai: current.ai,
             ..meta.clone()
         },
     )
@@ -1230,6 +1274,8 @@ pub fn load_workspace(root: &Path) -> Result<Workspace, CollectionError> {
         auth: workspace.auth,
         settings: workspace.settings,
         headers: workspace.headers,
+        ai_client: workspace.ai.as_ref().and_then(|p| p.client.clone()),
+        ai_allowed: workspace.ai.map(|p| p.allowed).unwrap_or_default(),
     })
 }
 
@@ -2086,6 +2132,53 @@ mod tests {
             TreeNode::Folder { settings, .. } => assert_eq!(settings.verify_ssl, Some(false)),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn the_ai_policy_of_a_collection_is_read_and_survives_saving_its_settings() {
+        let ws = workspace();
+        let file = ws.path().join(WORKSPACE_FILE);
+        let text = fs::read_to_string(&file).unwrap();
+        fs::write(
+            &file,
+            format!("{text}ai:\n  allowed: [local, anthropic]\n  client: claude\n"),
+        )
+        .unwrap();
+        assert_eq!(
+            load_workspace(ws.path()).unwrap().ai_client.as_deref(),
+            Some("claude")
+        );
+        assert_eq!(
+            load_workspace(ws.path()).unwrap().ai_allowed,
+            ["local", "anthropic"]
+        );
+        save_folder_meta(
+            ws.path(),
+            "",
+            &FolderMeta {
+                headers: vec![Header::new("Accept", "application/json")],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            load_workspace(ws.path()).unwrap().ai_allowed,
+            ["local", "anthropic"],
+            "kept"
+        );
+        assert!(
+            fs::read_to_string(&file)
+                .unwrap()
+                .contains("allowed: [\"local\", \"anthropic\"]")
+                || fs::read_to_string(&file)
+                    .unwrap()
+                    .contains("allowed: [local, anthropic]")
+        );
+        assert_eq!(
+            load_workspace(ws.path()).unwrap().ai_client.as_deref(),
+            Some("claude"),
+            "kept"
+        );
     }
 
     #[test]
