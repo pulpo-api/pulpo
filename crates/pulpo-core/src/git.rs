@@ -289,6 +289,9 @@ pub fn commit_as(dir: &Path, message: &str, auth: Option<&GitAuth>) -> Result<St
     if message.trim().is_empty() {
         return Err("write a commit message".into());
     }
+    if auth.is_none() && git(dir, &["var", "GIT_AUTHOR_IDENT"]).is_err() {
+        return Err("git does not know who you are: choose an account for this collection, or set user.name and user.email in git".into());
+    }
     git(dir, &["add", "--all", "--", "."])?;
     let mut args: Vec<String> = auth.map(GitAuth::identity_config).unwrap_or_default();
     args.extend(["commit", "-m", message.trim(), "--", "."].map(String::from));

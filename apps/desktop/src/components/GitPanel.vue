@@ -122,14 +122,17 @@ async function run(label: string, work: () => Promise<string | void>, reload = f
   busy.value = label;
   problem.value = "";
   note.value = "";
+  let failed = "";
   try {
     const out = await work();
     note.value = typeof out === "string" && out ? out.split("\n").slice(-2).join(" ") : `${label}: done.`;
     if (reload) emit("reload");
   } catch (e) {
-    problem.value = String(e);
+    failed = String(e);
   }
   await load();
+  // Reloading clears old problems; the one of this action stays in sight.
+  if (failed) problem.value = failed;
   busy.value = "";
 }
 
