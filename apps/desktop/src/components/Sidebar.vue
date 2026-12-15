@@ -250,6 +250,30 @@ function closeMenu() {
   menu.value = null;
 }
 
+/** Right click in a collection that is not the active one: it becomes the active one and
+ * the menu opens on what was clicked. */
+async function menuIn(root: string, node: TreeNode, x: number, y: number) {
+  emit("activate", root);
+  await nextTick();
+  openMenu(node, x, y);
+}
+
+/** Where a new request or folder goes: the folder's name (or the collection's). */
+const targetName = computed(() => {
+  if (!props.workspace) return "";
+  if (!props.folderId) return props.workspace.name;
+  let name = props.folderId;
+  const find = (nodes: TreeNode[]) => {
+    for (const n of nodes) {
+      if (n.type !== "folder") continue;
+      if (n.id === props.folderId) name = n.name;
+      else find(n.children);
+    }
+  };
+  find(props.workspace.tree);
+  return name;
+});
+
 function countRequests(node: TreeNode): number {
   return node.type === "request" ? 1 : node.children.reduce((sum, child) => sum + countRequests(child), 0);
 }
@@ -342,7 +366,7 @@ function confirm() {
         ref="input"
         v-model="draft"
         class="draft"
-        :placeholder="creating === 'request' ? $t('Request name, then Enter') : $t('Folder name, then Enter')"
+        :placeholder="creating === 'request' ? $t('Request name in “{0}”, then Enter', { 0: targetName }) : $t('Folder name in “{0}”, then Enter', { 0: targetName })"
         @keydown.enter="confirm"
         @keydown.esc="creating = null"
         @blur="creating = null"
@@ -403,6 +427,7 @@ function confirm() {
           :start-closed="true"
           @select="emit('selectIn', c.root, $event)"
           @open-folder="emit('activate', c.root)"
+          @menu="(node, x, y) => menuIn(c.root, node, x, y)"
         />
         </div>
         </template>
