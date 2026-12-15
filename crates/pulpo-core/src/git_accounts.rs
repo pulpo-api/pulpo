@@ -441,6 +441,23 @@ impl Api<'_> {
         .header("accept", "application/json"))
     }
 
+    async fn post(&self, path: &str, body: &Value) -> Result<Value, String> {
+        let response = self
+            .request(reqwest::Method::POST, path)?
+            .header("content-type", "application/json")
+            .body(body.to_string())
+            .send()
+            .await
+            .map_err(|e| format!("could not reach {}: {e}", self.base))?;
+        let status = response.status();
+        let text = response.text().await.map_err(|e| e.to_string())?;
+        if !status.is_success() {
+            return Err(api_error(status.as_u16(), &text));
+        }
+        serde_json::from_str(&text)
+            .map_err(|e| format!("unexpected answer from {}: {e}", self.base))
+    }
+
     async fn get(&self, path: &str) -> Result<Value, String> {
         let response = self
             .request(reqwest::Method::GET, path)?
@@ -705,6 +722,90 @@ pub async fn shared(account: &GitAccount, token: &str) -> Result<Shared, String>
     Ok(out)
 }
 
+/// Where the account can create a repository: itself first, then its organizations
+/// (GitHub, Gitea) or workspaces (Bitbucket). GitLab: the account only.
+pub async fn owners(account: &GitAccount, token: &str) -> Result<Vec<String>, String> {
+    let api = Api::for_account(account, token);
+    let mut out = vec![account.login.clone()];
+    let names = |list: Value, key: &str| -> Vec<String> {
+        list.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|o| o.get(key).and_then(Value::as_str).map(str::to_string))
+            .collect()
+    };
+    match account.provider {
+        GitProvider::Github => {
+            out.extend(names(api.get("/user/orgs?per_page=100").await?, "login"))
+        }
+        GitProvider::Gitea => out.extend(names(api.get("/user/orgs?limit=100").await?, "username")),
+        GitProvider::Bitbucket => {
+            out.clear();
+            let page = api.get("/workspaces?role=member&pagelen=100").await?;
+            out.extend(names(
+                page.get("values").cloned().unwrap_or(Value::Null),
+                "slug",
+            ));
+        }
+        GitProvider::Gitlab => {}
+    }
+    out.dedup();
+    Ok(out)
+}
+
+/// Creates an empty repository for `owner` (the account or one of its organizations).
+pub async fn create_repo(
+    account: &GitAccount,
+    token: &str,
+    owner: &str,
+    name: &str,
+    private: bool,
+) -> Result<SharedRepo, String> {
+    let name = name.trim();
+    if name.is_empty() || name.contains(['/', '\\', ' ']) {
+        return Err("the repository name cannot be empty or have spaces or slashes".into());
+    }
+    let api = Api::for_account(account, token);
+    let personal = owner.trim().is_empty() || owner == account.login;
+    let (created, full_key, url_key) = match account.provider {
+        GitProvider::Github | GitProvider::Gitea => {
+            let path = if personal { "/user/repos".to_string() } else { format!("/orgs/{owner}/repos") };
+            (api.post(&path, &serde_json::json!({ "name": name, "private": private })).await?, "/full_name", "/clone_url")
+        }
+        GitProvider::Gitlab => (
+            api.post("/projects", &serde_json::json!({ "name": name, "path": name, "visibility": if private { "private" } else { "public" } })).await?,
+            "/path_with_namespace",
+            "/http_url_to_repo",
+        ),
+        GitProvider::Bitbucket => {
+            let slug = name.to_ascii_lowercase();
+            let created = api
+                .post(&format!("/repositories/{owner}/{slug}"), &serde_json::json!({ "scm": "git", "is_private": private }))
+                .await?;
+            let url = created
+                .pointer("/links/clone")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .find(|l| l.get("name").and_then(Value::as_str) == Some("https"))
+                .map(|l| str_at(l, "/href"))
+                .unwrap_or_default();
+            let url = match url.split_once('@') {
+                Some((_, rest)) => format!("https://{rest}"),
+                None => url,
+            };
+            return Ok(SharedRepo { full_name: str_at(&created, "/full_name"), clone_url: url, private, can_push: Some(true), updated: String::new() });
+        }
+    };
+    Ok(SharedRepo {
+        full_name: str_at(&created, full_key),
+        clone_url: str_at(&created, url_key),
+        private,
+        can_push: Some(true),
+        updated: String::new(),
+    })
+}
+
 /// Accepts a GitHub invitation to collaborate.
 pub async fn accept_invitation(account: &GitAccount, token: &str, id: u64) -> Result<(), String> {
     if account.provider != GitProvider::Github {
@@ -805,6 +906,40 @@ pub(crate) mod tests {
             git_username: String::new(),
             source: TokenSource::Keychain,
         }
+    }
+
+    #[tokio::test]
+    async fn github_creates_a_repository_for_the_account_or_an_organization() {
+        let seen = fake_api(vec![
+            ("GET /user/orgs", 200, json!([{ "login": "company" }])),
+            ("POST /user/repos", 201, json!({ "full_name": "ana/coleccion", "clone_url": "https://github.com/ana/coleccion.git" })),
+            ("POST /orgs/company/repos", 201, json!({ "full_name": "company/api", "clone_url": "https://github.com/company/api.git" })),
+        ])
+        .await;
+        let mut ana = draft(GitProvider::Github);
+        ana.login = "ana".into();
+        assert_eq!(owners(&ana, "t").await.unwrap(), ["ana", "company"]);
+        let mine = create_repo(&ana, "t", "ana", "coleccion", true)
+            .await
+            .unwrap();
+        assert_eq!(mine.clone_url, "https://github.com/ana/coleccion.git");
+        let theirs = create_repo(&ana, "t", "company", "api", true)
+            .await
+            .unwrap();
+        assert_eq!(theirs.full_name, "company/api");
+        assert!(create_repo(&ana, "t", "ana", "con espacio", true)
+            .await
+            .is_err());
+        let asked: Vec<String> = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(k, _)| k.clone())
+            .collect();
+        assert!(
+            asked.contains(&"POST /orgs/company/repos".to_string()),
+            "{asked:?}"
+        );
     }
 
     #[tokio::test]

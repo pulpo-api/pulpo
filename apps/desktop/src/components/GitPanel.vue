@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { t } from "../i18n";
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { backend, type DiffItem, type GitAccount, type GitPanel } from "../workspace";
 
 const props = defineProps<{ root: string; unsaved: number; names: Record<string, string>; collection: string }>();
@@ -47,6 +47,48 @@ async function loadAccounts() {
 }
 onMounted(loadAccounts);
 defineExpose({ loadAccounts });
+
+// ---- a collection without git: create or link a repository and push it (B6.7)
+const connect = ref({ account: "", mode: "new" as "new" | "existing", owner: "", name: "", priv: true, url: "", message: "" });
+const owners = ref<string[]>([]);
+watch(
+  () => connect.value.account,
+  async (id) => {
+    owners.value = [];
+    if (!id || !backend.gitAccountOwners) return;
+    try {
+      owners.value = await backend.gitAccountOwners(id);
+      connect.value.owner = owners.value[0] ?? "";
+    } catch (e) {
+      problem.value = String(e);
+    }
+  },
+);
+onMounted(() => {
+  connect.value.name = props.collection.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "coleccion";
+  connect.value.message = t("First version of the collection");
+});
+watch(accounts, (list) => {
+  if (!connect.value.account && list.length) connect.value.account = list[0].id;
+});
+const canConnect = computed(() =>
+  connect.value.message.trim() &&
+  (connect.value.mode === "existing" ? !!connect.value.url.trim() : !!connect.value.account && !!connect.value.name.trim()),
+);
+
+async function connectRepo() {
+  const c = connect.value;
+  await run(t("Connect"), async () => {
+    let url = c.url.trim();
+    if (c.mode === "new") {
+      const repo = await backend.gitCreateRepo!(c.account, c.owner, c.name.trim(), c.priv);
+      url = repo.cloneUrl;
+    }
+    const out = await backend.gitConnect!(props.root, url, c.account || null, c.message.trim());
+    await loadAccounts();
+    return out || t("Pushed.");
+  }, true);
+}
 
 async function useAccount(id: string | null) {
   try {
@@ -120,7 +162,7 @@ const blockedByUnsaved = computed(() =>
             <template v-if="panel?.remote"> · {{ panel.remote }}</template>
           </p>
           <p v-if="panel?.status.repo" class="sub">
-            {{ $t("On") }} <b>{{ panel.status.branch }}</b>
+            {{ $t("On branch") }} <b>{{ panel.status.branch }}</b>
             <template v-if="panel.status.upstream">
               · {{ panel.status.upstream }}
               <span v-if="panel.status.ahead" :title="$t('Commits to push')">↑{{ panel.status.ahead }}</span>
@@ -133,9 +175,49 @@ const blockedByUnsaved = computed(() =>
       </header>
 
       <p v-if="!available" class="note">{{ $t("Git runs in the desktop app (or use") }} <code>pulpo diff</code> {{ $t("in a terminal).") }}</p>
-      <p v-else-if="panel && !panel.status.repo" class="note">
-        {{ $t("This workspace is not in a git repository. Run") }} <code>git init</code> {{ $t("in its folder (or in a parent one) to version it.") }}
-      </p>
+      <section v-else-if="panel && !panel.status.repo" class="connect">
+        <h3>{{ $t("Version this collection") }}</h3>
+        <p class="muted small">{{ $t("It is not in a git repository yet. Pulpo prepares git in its folder, links a repository and sends a first commit.") }}</p>
+        <label>
+          {{ $t("Account") }}
+          <span class="row">
+            <select v-model="connect.account">
+              <option value="">{{ $t("git's own credentials") }}</option>
+              <option v-for="a in accounts" :key="a.id" :value="a.id">{{ a.login }} · {{ a.host }}</option>
+            </select>
+            <button class="link small" @click="emit('accounts')">{{ $t("Manage accounts") }}</button>
+          </span>
+        </label>
+        <div class="modes">
+          <label class="radio"><input v-model="connect.mode" type="radio" value="new" :disabled="!connect.account" /> {{ $t("Create a new repository") }}</label>
+          <label class="radio"><input v-model="connect.mode" type="radio" value="existing" /> {{ $t("Use one that exists") }}</label>
+        </div>
+        <template v-if="connect.mode === 'new' && connect.account">
+          <span class="row">
+            <select v-model="connect.owner" :aria-label="$t('Owner')">
+              <option v-for="o in owners" :key="o" :value="o">{{ o }}</option>
+            </select>
+            <span class="muted">/</span>
+            <input v-model="connect.name" spellcheck="false" :aria-label="$t('Repository name')" />
+            <label class="radio"><input v-model="connect.priv" type="checkbox" /> {{ $t("Private") }}</label>
+          </span>
+        </template>
+        <input
+          v-else
+          v-model="connect.url"
+          spellcheck="false"
+          :placeholder="$t('Repository address, e.g. https://github.com/ana/coleccion.git')"
+        />
+        <label>
+          {{ $t("First commit message") }}
+          <input v-model="connect.message" spellcheck="false" />
+        </label>
+        <span class="row end">
+          <button class="primary" :disabled="!canConnect || !!busy" @click="connectRepo">
+            {{ busy ? $t("Working…") : $t("Connect and push") }}
+          </button>
+        </span>
+      </section>
       <template v-else-if="panel">
         <div class="bar">
           <select
@@ -411,5 +493,44 @@ textarea {
   stroke: currentColor;
   stroke-width: 1.6;
   stroke-linejoin: round;
+}
+.connect {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.connect h3 {
+  margin: 0;
+  font-size: 15px;
+}
+.connect label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12.5px;
+}
+.connect .row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.connect .row.end {
+  justify-content: flex-end;
+}
+.connect .modes {
+  display: flex;
+  gap: 16px;
+}
+.connect .radio {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+}
+.connect .small {
+  font-size: 12px;
 }
 </style>

@@ -327,6 +327,37 @@ pub fn push_as(dir: &Path, auth: Option<&GitAuth>) -> Result<String, String> {
     result.map(|o| o.trim().to_string())
 }
 
+/// Puts a collection under git and sends it to a repository: `git init` when it has no
+/// repository yet, `origin` set to `url`, a first commit (or one with what changed) and
+/// the push that makes `main` follow `origin`. Returns git's last words.
+pub fn connect_as(
+    dir: &Path,
+    url: &str,
+    message: &str,
+    auth: Option<&GitAuth>,
+) -> Result<String, String> {
+    let url = url.trim();
+    if url.is_empty() || url.starts_with('-') {
+        return Err("write the repository's address".into());
+    }
+    if !is_repo(dir) {
+        git(dir, &["init", "-b", "main"])?;
+    }
+    if git(dir, &["remote", "get-url", "origin"]).is_ok() {
+        git(dir, &["remote", "set-url", "origin", url])?;
+    } else {
+        git(dir, &["remote", "add", "origin", url])?;
+    }
+    let has_commit = git(dir, &["rev-parse", "--verify", "HEAD"]).is_ok();
+    let changed = !git(dir, &["status", "--porcelain", "--", "."])?
+        .trim()
+        .is_empty();
+    if !has_commit || changed {
+        commit_as(dir, message, auth)?;
+    }
+    push_as(dir, auth)
+}
+
 /// The address of the remote the current branch follows (else `origin`).
 pub fn remote_url(dir: &Path) -> Option<String> {
     let remote = git(
@@ -438,6 +469,28 @@ pub(crate) mod tests {
         assert!(clone_as(parent.path(), "../x", &source, None).is_err());
         assert_eq!(pull_as(&cloned, Some(&account_auth())).map(|_| ()), Ok(()));
         assert_eq!(remote_url(&cloned).as_deref(), Some(source.as_str()));
+    }
+
+    #[test]
+    fn a_collection_without_git_gets_its_repository_and_first_push() {
+        let remote = tempfile::tempdir().unwrap();
+        git(remote.path(), &["init", "-q", "--bare", "-b", "main"]).unwrap();
+        let ws = tempfile::tempdir().unwrap();
+        fs::write(ws.path().join("pulpo.yaml"), "version: 1\nname: Demo\n").unwrap();
+        let url = remote.path().to_string_lossy().to_string();
+        assert!(connect_as(ws.path(), " ", "x", None).is_err());
+        connect_as(ws.path(), &url, "Primera versión", Some(&account_auth())).unwrap();
+        assert!(is_repo(ws.path()));
+        let log = git(remote.path(), &["log", "-1", "--format=%an|%s", "main"]).unwrap();
+        assert_eq!(log.trim(), "Ana Company|Primera versión");
+        // Again, with nothing new: no empty commit, the push just says it is up to date.
+        connect_as(ws.path(), &url, "Otra", Some(&account_auth())).unwrap();
+        let count = git(remote.path(), &["rev-list", "--count", "main"]).unwrap();
+        assert_eq!(count.trim(), "1");
+        assert_eq!(
+            status(ws.path()).unwrap().upstream.as_deref(),
+            Some("origin/main")
+        );
     }
 
     #[test]

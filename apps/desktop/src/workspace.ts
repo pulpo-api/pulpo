@@ -1153,6 +1153,9 @@ export interface WorkspaceBackend {
   gitSetWorkspaceAccount?(root: string, id: string | null): Promise<void>;
   gitAccountSuggest?(root: string): Promise<{ id: string; canPush: boolean | null; remote: string } | null>;
   gitShared?(id: string): Promise<GitShared>;
+  gitAccountOwners?(id: string): Promise<string[]>;
+  gitCreateRepo?(id: string, owner: string, name: string, priv: boolean): Promise<GitShared["repos"][number]>;
+  gitConnect?(root: string, url: string, account: string | null, message: string): Promise<string>;
   gitAcceptInvitation?(id: string, invitation: number): Promise<void>;
   gitClone?(id: string, url: string, parent: string, name: string): Promise<string>;
   /** Desktop only: asks where to save and writes the text; false when cancelled. */
@@ -1449,6 +1452,9 @@ const tauriBackend: WorkspaceBackend = {
   gitSetWorkspaceAccount: (root, id) => invoke<void>("git_set_workspace_account", { root, id }),
   gitAccountSuggest: (root) => invoke<{ id: string; canPush: boolean | null; remote: string } | null>("git_account_suggest", { root }),
   gitShared: (id) => invoke<GitShared>("git_shared", { id }),
+  gitAccountOwners: (id) => invoke<string[]>("git_account_owners", { id }),
+  gitCreateRepo: (id, owner, name, priv) => invoke<GitShared["repos"][number]>("git_create_repo", { id, owner, name, private: priv }),
+  gitConnect: (root, url, account, message) => invoke<string>("git_connect", { root, url, account, message }),
   gitAcceptInvitation: (id, invitation) => invoke<void>("git_accept_invitation", { id, invitation }),
   gitClone: (id, url, parent, name) => invoke<string>("git_clone", { id, url, parent, name }),
   exportCollection: (root, folderId, format) => invoke<Exported>("export_collection", { root, folderId, format }),

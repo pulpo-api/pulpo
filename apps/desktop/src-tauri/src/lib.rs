@@ -1995,6 +1995,47 @@ fn git_account_identity(
     Ok(account)
 }
 
+/// Where an account can create a repository: itself and its organizations.
+#[tauri::command]
+async fn git_account_owners(app: tauri::AppHandle, id: String) -> Result<Vec<String>, String> {
+    let (account, token) = git_account(&app, &id, true).await?;
+    git_accounts::owners(&account, &token).await
+}
+
+#[tauri::command]
+async fn git_create_repo(
+    app: tauri::AppHandle,
+    id: String,
+    owner: String,
+    name: String,
+    private: bool,
+) -> Result<git_accounts::SharedRepo, String> {
+    let (account, token) = git_account(&app, &id, true).await?;
+    git_accounts::create_repo(&account, &token, &owner, &name, private).await
+}
+
+/// Puts the collection under git, links it to `url` and pushes a first commit, with the
+/// account (which also becomes the collection's) or with git's own credentials.
+#[tauri::command]
+async fn git_connect(
+    app: tauri::AppHandle,
+    root: String,
+    url: String,
+    account: Option<String>,
+    message: String,
+) -> Result<String, String> {
+    let auth = match account.as_deref().filter(|a| !a.is_empty()) {
+        Some(id) => {
+            let (acc, token) = git_account(&app, id, true).await?;
+            git_accounts::set_for_workspace(Path::new(&root), Some(id))?;
+            Some(GitAuth::new(&acc, token))
+        }
+        None => None,
+    };
+    blocking(move || pulpo_core::git::connect_as(Path::new(&root), &url, &message, auth.as_ref()))
+        .await
+}
+
 #[tauri::command]
 fn git_account_remove(app: tauri::AppHandle, id: String) -> Result<(), String> {
     use pulpo_core::environment::SecretStore;
@@ -2360,6 +2401,9 @@ pub fn run() {
             git_accounts,
             git_account_add,
             git_account_remove,
+            git_account_owners,
+            git_create_repo,
+            git_connect,
             git_account_identity,
             git_credential_manager,
             git_account_connect,
