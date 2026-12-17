@@ -1484,6 +1484,230 @@ fn history_clear(root: String) -> Result<(), String> {
     pulpo_core::history::clear(Path::new(&root)).map_err(|e| e.to_string())
 }
 
+// ---- push notifications (B5.8): the subscription of each collection lives in the
+// keychain; its listener runs in the background (also with the panel closed) and
+// reconnects by itself.
+use pulpo_core::environment::SecretStore as _;
+use pulpo_core::push::{self, PushMessage, WebPushRegistration};
+
+#[derive(Default)]
+struct Pushes {
+    /// Collection root → the stop switch of its listener.
+    listeners:
+        std::sync::Mutex<std::collections::HashMap<String, tokio::sync::watch::Sender<bool>>>,
+    /// Collection root → what arrived since Pulpo started, newest last.
+    messages: std::sync::Mutex<std::collections::HashMap<String, Vec<PushMessage>>>,
+}
+
+const PUSH_KEEP: usize = 200;
+
+fn push_key(root: &str) -> String {
+    environment::secret_key(Path::new(root), "_push", "webpush")
+}
+
+fn push_registration(root: &str) -> Result<Option<WebPushRegistration>, String> {
+    match Keychain.get(&push_key(root))? {
+        Some(text) => Ok(serde_json::from_str(&text).ok()),
+        None => Ok(None),
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PushState {
+    /// The browser-like subscription for the backend: `{endpoint, keys: {p256dh, auth}}`.
+    subscription: Option<serde_json::Value>,
+    vapid_key: Option<String>,
+    listening: bool,
+    messages: Vec<PushMessage>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PushEvent {
+    root: String,
+    message: Option<PushMessage>,
+    /// Set when the listener lost the service (it retries) or stopped for good.
+    problem: Option<String>,
+    listening: bool,
+}
+
+fn push_state(root: &str, pushes: &Pushes) -> Result<PushState, String> {
+    let registration = push_registration(root)?;
+    Ok(PushState {
+        subscription: registration.as_ref().map(WebPushRegistration::subscription),
+        vapid_key: registration.and_then(|r| r.vapid_key),
+        listening: pushes
+            .listeners
+            .lock()
+            .map_err(|e| e.to_string())?
+            .contains_key(root),
+        messages: pushes
+            .messages
+            .lock()
+            .map_err(|e| e.to_string())?
+            .get(root)
+            .cloned()
+            .unwrap_or_default(),
+    })
+}
+
+fn start_listening(
+    app: &tauri::AppHandle,
+    root: &str,
+    registration: WebPushRegistration,
+) -> Result<(), String> {
+    let pushes = app.state::<Pushes>();
+    let mut listeners = pushes.listeners.lock().map_err(|e| e.to_string())?;
+    if listeners.contains_key(root) {
+        return Ok(());
+    }
+    let (stop_tx, stop) = tokio::sync::watch::channel(false);
+    listeners.insert(root.to_string(), stop_tx);
+    let (app, root) = (app.clone(), root.to_string());
+    tauri::async_runtime::spawn(async move {
+        let emit = |message: Option<PushMessage>, problem: Option<String>, listening: bool| {
+            let _ = app.emit(
+                "push",
+                PushEvent {
+                    root: root.clone(),
+                    message,
+                    problem,
+                    listening,
+                },
+            );
+        };
+        loop {
+            let (app2, root2) = (app.clone(), root.clone());
+            let result = push::webpush_listen(
+                &registration,
+                move |message| {
+                    if let Ok(mut all) = app2.state::<Pushes>().messages.lock() {
+                        let list = all.entry(root2.clone()).or_default();
+                        list.push(message.clone());
+                        let extra = list.len().saturating_sub(PUSH_KEEP);
+                        list.drain(..extra);
+                    }
+                    let _ = app2.emit(
+                        "push",
+                        PushEvent {
+                            root: root2.clone(),
+                            message: Some(message),
+                            problem: None,
+                            listening: true,
+                        },
+                    );
+                },
+                stop.clone(),
+            )
+            .await;
+            if *stop.borrow() {
+                break;
+            }
+            match result {
+                Ok(()) => break,
+                Err(e) if e.contains("forgot this subscription") => {
+                    emit(None, Some(e), false);
+                    break;
+                }
+                Err(e) => emit(None, Some(format!("{e}. Trying again in 10 s…")), true),
+            }
+            let mut wait = stop.clone();
+            tokio::select! {
+                _ = tokio::time::sleep(std::time::Duration::from_secs(10)) => {}
+                _ = wait.changed() => break,
+            }
+        }
+        if let Ok(mut listeners) = app.state::<Pushes>().listeners.lock() {
+            listeners.remove(&root);
+        }
+        emit(None, None, false);
+    });
+    Ok(())
+}
+
+fn stop_listening(root: &str, pushes: &Pushes) -> Result<(), String> {
+    if let Some(stop) = pushes
+        .listeners
+        .lock()
+        .map_err(|e| e.to_string())?
+        .remove(root)
+    {
+        let _ = stop.send(true);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn push_state_of(root: String, pushes: tauri::State<'_, Pushes>) -> Result<PushState, String> {
+    push_state(&root, &pushes)
+}
+
+/// Subscribes the collection to Web Push (replacing an earlier subscription) and listens.
+#[tauri::command]
+async fn push_subscribe(
+    app: tauri::AppHandle,
+    root: String,
+    vapid_key: Option<String>,
+) -> Result<PushState, String> {
+    let registration = push::webpush_register(push::MOZILLA_PUSH, vapid_key.as_deref()).await?;
+    {
+        let pushes = app.state::<Pushes>();
+        stop_listening(&root, &pushes)?;
+    }
+    let text = serde_json::to_string(&registration).map_err(|e| e.to_string())?;
+    Keychain.set(&push_key(&root), &text)?;
+    // The listener of the old subscription may still be closing.
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    start_listening(&app, &root, registration)?;
+    push_state(&root, &app.state::<Pushes>())
+}
+
+/// Starts listening if the collection has a subscription (nothing otherwise).
+#[tauri::command]
+fn push_listen(app: tauri::AppHandle, root: String) -> Result<bool, String> {
+    match push_registration(&root)? {
+        Some(registration) => start_listening(&app, &root, registration).map(|_| true),
+        None => Ok(false),
+    }
+}
+
+#[tauri::command]
+fn push_forget(root: String, pushes: tauri::State<'_, Pushes>) -> Result<(), String> {
+    stop_listening(&root, &pushes)?;
+    Keychain.delete(&push_key(&root))?;
+    pushes
+        .messages
+        .lock()
+        .map_err(|e| e.to_string())?
+        .remove(&root);
+    Ok(())
+}
+
+#[tauri::command]
+fn push_clear(root: String, pushes: tauri::State<'_, Pushes>) -> Result<(), String> {
+    pushes
+        .messages
+        .lock()
+        .map_err(|e| e.to_string())?
+        .remove(&root);
+    Ok(())
+}
+
+/// Sends a push to the collection's own subscription, as a backend would.
+#[tauri::command]
+async fn push_send_test(root: String, payload: String) -> Result<u16, String> {
+    let registration =
+        push_registration(&root)?.ok_or("this collection has no push subscription yet")?;
+    push::send_test(
+        &registration.endpoint,
+        &registration.keys.public_key,
+        &registration.keys.auth,
+        &payload,
+    )
+    .await
+}
+
 /// The running capture proxy, if any.
 #[derive(Default)]
 struct Captures(std::sync::Mutex<Option<pulpo_core::capture::Capture>>);
@@ -2319,6 +2543,7 @@ pub fn run() {
         .manage(LiveBridge::default())
         .manage(LastFlowRun::default())
         .manage(Captures::default())
+        .manage(Pushes::default())
         .manage(StartupLinks(std::sync::Mutex::new(links_in(
             std::env::args().skip(1),
         ))))
@@ -2471,6 +2696,12 @@ pub fn run() {
             history_list,
             history_clear,
             capture_start,
+            push_state_of,
+            push_subscribe,
+            push_listen,
+            push_forget,
+            push_clear,
+            push_send_test,
             capture_stop,
             capture_save,
             plugins_list,

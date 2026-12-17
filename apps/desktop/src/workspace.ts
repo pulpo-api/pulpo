@@ -797,6 +797,33 @@ export interface PluginInfo {
   error?: string;
 }
 
+/** A push that arrived, decrypted (B5.8). */
+export interface PushMessage {
+  /** Milliseconds since 1970. */
+  receivedAt: number;
+  source: "webpush" | "fcm";
+  title: string;
+  body: string;
+  data: unknown;
+  /** The decrypted payload as it came. */
+  text: string;
+}
+
+export interface PushState {
+  /** What a browser's `subscription.toJSON()` gives: `{endpoint, keys: {p256dh, auth}}`. */
+  subscription: { endpoint: string; keys: { p256dh: string; auth: string } } | null;
+  vapidKey: string | null;
+  listening: boolean;
+  messages: PushMessage[];
+}
+
+export interface PushEvent {
+  root: string;
+  message: PushMessage | null;
+  problem: string | null;
+  listening: boolean;
+}
+
 /** One call that went through the capture proxy. */
 export interface CapturedCall {
   id: number;
@@ -1118,6 +1145,14 @@ export interface WorkspaceBackend {
   /** Desktop only: the workspace's plugins, and a new one from an example. */
   pluginsList?(root: string): Promise<PluginInfo[]>;
   pluginCreate?(root: string, name: string): Promise<string>;
+  /** Desktop only: push notifications of a collection (B5.8). */
+  pushState?(root: string): Promise<PushState>;
+  pushSubscribe?(root: string, vapidKey: string | null): Promise<PushState>;
+  pushListen?(root: string): Promise<boolean>;
+  pushForget?(root: string): Promise<void>;
+  pushClear?(root: string): Promise<void>;
+  pushSendTest?(root: string, payload: string): Promise<number>;
+  onPush?(handler: (event: PushEvent) => void): Promise<() => void>;
   /** Desktop only: the capture proxy between an app and its API. */
   captureStart?(options: CaptureOptions): Promise<{ urls: string[] }>;
   captureStop?(): Promise<void>;
@@ -1406,6 +1441,16 @@ const tauriBackend: WorkspaceBackend = {
   historyClear: (root) => invoke<void>("history_clear", { root }),
   pluginsList: (root) => invoke<PluginInfo[]>("plugins_list", { root }),
   pluginCreate: (root, name) => invoke<string>("plugin_create", { root, name }),
+  pushState: (root) => invoke<PushState>("push_state_of", { root }),
+  pushSubscribe: (root, vapidKey) => invoke<PushState>("push_subscribe", { root, vapidKey }),
+  pushListen: (root) => invoke<boolean>("push_listen", { root }),
+  pushForget: (root) => invoke<void>("push_forget", { root }),
+  pushClear: (root) => invoke<void>("push_clear", { root }),
+  pushSendTest: (root, payload) => invoke<number>("push_send_test", { root, payload }),
+  async onPush(handler) {
+    const { listen } = await import("@tauri-apps/api/event");
+    return listen<PushEvent>("push", (event) => handler(event.payload));
+  },
   captureStart: (options) => invoke<{ urls: string[] }>("capture_start", { options }),
   captureStop: () => invoke<void>("capture_stop"),
   async onCaptureCall(handler) {

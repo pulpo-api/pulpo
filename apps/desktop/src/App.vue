@@ -28,6 +28,7 @@ import ChatPanel from "./components/ChatPanel.vue";
 import GitAccountsPanel from "./components/GitAccountsPanel.vue";
 import HistoryPanel from "./components/HistoryPanel.vue";
 import CapturePanel from "./components/CapturePanel.vue";
+import PushPanel from "./components/PushPanel.vue";
 import PluginsPanel from "./components/PluginsPanel.vue";
 import OpenApiEditor from "./components/OpenApiEditor.vue";
 import CommandPalette, { type PaletteItem } from "./components/CommandPalette.vue";
@@ -195,6 +196,7 @@ const paletteItems = computed<PaletteItem[]>(() => {
     action("chat", "Chat with your AI", () => (showChat.value = true));
     action("history", "History", () => (showHistory.value = true));
     action("capture", "Capture traffic", () => (showCapture.value = true));
+    if (backend.pushSubscribe) action("push", "Push notifications", () => (showPush.value = true));
     action("plugins", "Plugins", () => (showPlugins.value = true));
     action("open", "Open another folder", () => void openFolder());
   }
@@ -1581,6 +1583,19 @@ function remember(id: string, result: Result) {
 
 // ---- capturing traffic (B9.4): a proxy between an app and its API
 const showCapture = ref(false);
+// ---- push notifications (B5.8): a collection with a subscription listens as soon as it is
+// open, and a push says so even with the panel closed.
+const showPush = ref(false);
+watch(
+  () => workspace.value?.root,
+  (root) => {
+    if (root) void backend.pushListen?.(root).catch(() => undefined);
+  },
+  { immediate: true },
+);
+void backend.onPush?.((event) => {
+  if (event.message && !showPush.value) flash(t("Push: {0}", { 0: event.message.title || event.message.text.slice(0, 60) }));
+});
 const showPlugins = ref(false);
 /** The active environment's http(s) values, resolved and without secrets, to pick the API from. */
 const captureTargets = computed(() => {
@@ -1609,6 +1624,7 @@ function useTool(tool: Tool) {
   if (tool === "contracts") showContracts.value = true;
   else if (tool === "mock") showMock.value = true;
   else if (tool === "capture") showCapture.value = true;
+  else if (tool === "push") showPush.value = true;
   else if (tool === "plugins") showPlugins.value = true;
   else if (tool === "git") showGit.value = true;
   else if (tool === "chat") showChat.value = !showChat.value;
@@ -2342,6 +2358,7 @@ onBeforeUnmount(() => {
     <MockPanel v-if="showMock && workspace" :workspace="workspace" @close="showMock = false" />
     <AiPanel v-if="showAi && workspace" v-model:live="aiLive" :workspace="workspace" @close="showAi = false" />
     <PluginsPanel v-if="showPlugins && workspace" :root="workspace.root" @close="showPlugins = false" />
+    <PushPanel v-if="showPush && workspace" :root="workspace.root" :collection="workspace.name" @close="showPush = false" />
     <CapturePanel
       v-if="showCapture && workspace"
       :root="workspace.root"

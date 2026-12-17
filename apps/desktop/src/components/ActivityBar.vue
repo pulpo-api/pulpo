@@ -4,7 +4,7 @@ import { t } from "../i18n";
 
 /** The column at the left edge, as in Postman: what the side panel shows, and the tools. */
 export type SideView = "collections" | "environments" | "history";
-export type Tool = "contracts" | "mock" | "capture" | "plugins" | "git" | "chat" | "ai" | "open";
+export type Tool = "contracts" | "mock" | "capture" | "push" | "plugins" | "git" | "chat" | "ai" | "open";
 
 defineProps<{
   view: SideView;
@@ -23,6 +23,7 @@ const ICONS: Record<SideView | Tool, string> = {
   contracts: "M8.5 6.5 3 12l5.5 5.5M15.5 6.5 21 12l-5.5 5.5M13.5 4.5l-3 15",
   mock: "M4 4h16v6H4zM4 14h16v6H4zM7.5 7h.01M7.5 17h.01",
   capture: "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18M12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6",
+  push: "M6 16v-5a6 6 0 0 1 12 0v5l2 2H4zM10 20.5a2 2 0 0 0 4 0",
   plugins: "M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4",
   git: "M3.5 6a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0M3.5 18a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0M15.5 6a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0M6 8.5v7M18 8.5c0 5-7 4-11 7.5",
   chat: "M4 5h16v11H9l-5 4z",
@@ -39,6 +40,7 @@ const TOOLS = computed<{ id: Tool; label: string; hint: string; desktop?: boolea
   { id: "contracts", label: t("APIs"), hint: t("API contracts of this repository"), desktop: true },
   { id: "mock", label: t("Mock"), hint: t("Mock server: your examples as a fake API"), desktop: true },
   { id: "capture", label: t("Capture"), hint: t("Capture traffic: what an app sends to its API"), desktop: true },
+  { id: "push", label: t("Push"), hint: t("Push notifications: receive what your backend sends, without a phone"), desktop: true },
   { id: "plugins", label: t("Plugins"), hint: t("Plugins: template functions and auths in JavaScript"), desktop: true },
   { id: "git", label: t("Git"), hint: t("Git: changes, commit, branches, pull and push"), desktop: true },
   { id: "chat", label: t("AI chat"), hint: t("Chat with your AI") },
