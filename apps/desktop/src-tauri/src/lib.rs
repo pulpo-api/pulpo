@@ -947,6 +947,45 @@ async fn delete_environment(root: String, id: String) -> Result<(), CollectionEr
     environment::delete_environment(Path::new(&root), &id, &Keychain)
 }
 
+/// Opens another Pulpo window on a collection, and on one of its requests (B9.3).
+#[tauri::command]
+async fn open_window(
+    app: tauri::AppHandle,
+    root: String,
+    request: Option<String>,
+    title: String,
+) -> Result<(), String> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(2);
+    let encode = |text: &str| -> String {
+        text.bytes()
+            .map(|b| match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                    (b as char).to_string()
+                }
+                _ => format!("%{b:02X}"),
+            })
+            .collect()
+    };
+    let mut query = format!("ws={}", encode(&root));
+    if let Some(id) = request.filter(|r| !r.is_empty()) {
+        query.push_str(&format!("&req={}", encode(&id)));
+    }
+    let label = format!("window-{}", NEXT.fetch_add(1, Ordering::Relaxed));
+    let url = tauri::WebviewUrl::App(format!("index.html?{query}").into());
+    tauri::WebviewWindowBuilder::new(&app, label, url)
+        .title(if title.trim().is_empty() {
+            "Pulpo".to_string()
+        } else {
+            format!("{} · Pulpo", title.trim())
+        })
+        .inner_size(1280.0, 800.0)
+        .min_inner_size(900.0, 600.0)
+        .build()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 async fn open_workspace(root: String) -> Result<Workspace, CollectionError> {
     collection::load_workspace(Path::new(&root))
@@ -2308,6 +2347,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            open_window,
             core_info,
             send_http,
             open_workspace,

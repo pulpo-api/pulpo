@@ -1134,6 +1134,8 @@ export interface WorkspaceBackend {
   resolveLink?(link: string, roots: string[]): Promise<LinkTarget>;
   /** Desktop only: links the app was started with, then links clicked while it runs. */
   onLinks?(handler: (links: string[]) => void): Promise<void>;
+  /** Another window on a collection, and on one of its requests (desktop app only). */
+  openWindow?(root: string, request: string | null, title: string): Promise<void>;
   /** Desktop only: git status, branches and the collection's changes since HEAD. */
   gitPanel?(root: string): Promise<GitPanel>;
   gitCommit?(root: string, message: string): Promise<string>;
@@ -1188,6 +1190,7 @@ export interface WorkspaceBackend {
 
 const tauriBackend: WorkspaceBackend = {
   persistent: true,
+  openWindow: (root, request, title) => invoke<void>("open_window", { root, request, title }),
   async pickFolder() {
     const { open } = await import("@tauri-apps/plugin-dialog");
     const picked = await open({ directory: true, multiple: false, title: "Choose a workspace folder" });

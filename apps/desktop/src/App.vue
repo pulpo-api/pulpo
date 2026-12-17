@@ -79,6 +79,10 @@ interface HistoryEntry {
 type RequestNode = Extract<TreeNode, { type: "request" }>;
 
 const LAST_ROOT = "pulpo.lastWorkspace";
+/** A window opened from another one (B9.3): `?ws=<root>&req=<id>`. It opens that collection
+ * only and leaves alone what the main window remembers (open collections, tabs, last one). */
+const startup = new URLSearchParams(location.search);
+const SECONDARY = startup.has("ws");
 const RECENT_ROOTS = "pulpo.recentWorkspaces";
 
 /** Workspaces opened on this machine, newest first: where pulpo:// links are looked for. */
@@ -93,7 +97,7 @@ function recentRoots(): string[] {
 
 function rememberRoot(root: string) {
   try {
-    localStorage.setItem(LAST_ROOT, root);
+    if (!SECONDARY) localStorage.setItem(LAST_ROOT, root);
     const list = [root, ...recentRoots().filter((r) => r !== root)].slice(0, 20);
     localStorage.setItem(RECENT_ROOTS, JSON.stringify(list));
   } catch {
@@ -198,6 +202,9 @@ const paletteItems = computed<PaletteItem[]>(() => {
   if (theme.value === "dark") action("theme", "Switch to light theme", toggleTheme);
   else action("theme", "Switch to dark theme", toggleTheme);
   action("shortcuts", "Keyboard shortcuts", () => (showShortcuts.value = true), "Ctrl+/");
+  if (layout.value === "side") action("layout", "Response below the request", toggleLayout, "Ctrl+Shift+L");
+  else action("layout", "Response next to the request", toggleLayout, "Ctrl+Shift+L");
+  if (backend.openWindow && workspace.value) action("window", "New window", () => void openInWindow(selectedId.value || null));
   action("about", "About Pulpo", () => (showAbout.value = true));
   for (const l of LOCALES) {
     if (l.code !== locale.value) {
@@ -1021,7 +1028,7 @@ let tabsTimer: ReturnType<typeof setTimeout> | undefined;
 /** Off while the collections open at start, so the half-restored state is not saved. */
 let restoringTabs = false;
 function saveTabs() {
-  if (restoringTabs || !backend.persistent) return;
+  if (restoringTabs || !backend.persistent || SECONDARY) return;
   clearTimeout(tabsTimer);
   tabsTimer = setTimeout(() => {
     const selected: Record<string, string> = {};
@@ -1201,6 +1208,7 @@ function unpark(root: string): boolean {
 }
 
 function saveOpen() {
+  if (SECONDARY) return;
   try {
     localStorage.setItem(OPEN_ROOTS, JSON.stringify(openOrder.value));
   } catch {
@@ -1283,7 +1291,7 @@ function closeCollection(root: string) {
   clearRecord(historyPick);
   environments.value = [];
   try {
-    localStorage.removeItem(LAST_ROOT);
+    if (!SECONDARY) localStorage.removeItem(LAST_ROOT);
   } catch {
     /* nothing to forget */
   }
@@ -1692,6 +1700,57 @@ async function send() {
   }
 }
 
+// ---- the response below the request or next to it, with a divider to drag (B9.3)
+const LAYOUT = "pulpo.layout";
+const SPLIT = "pulpo.split";
+const layout = ref<"stack" | "side">(localStorage.getItem(LAYOUT) === "side" ? "side" : "stack");
+const split = ref(Math.min(75, Math.max(25, Number(localStorage.getItem(SPLIT)) || 50)));
+const workEl = ref<HTMLElement | null>(null);
+function toggleLayout() {
+  layout.value = layout.value === "side" ? "stack" : "side";
+  try {
+    localStorage.setItem(LAYOUT, layout.value);
+  } catch {
+    /* only this session */
+  }
+}
+function keepSplit(value: number) {
+  split.value = Math.round(value);
+  try {
+    localStorage.setItem(SPLIT, String(split.value));
+  } catch {
+    /* only this session */
+  }
+}
+function startSplit(event: PointerEvent) {
+  const box = workEl.value?.getBoundingClientRect();
+  if (!box) return;
+  const move = (e: PointerEvent) => {
+    split.value = Math.min(75, Math.max(25, ((e.clientX - box.left) / box.width) * 100));
+  };
+  const up = () => {
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", up);
+    document.body.classList.remove("dragging-split");
+    keepSplit(split.value);
+  };
+  document.body.classList.add("dragging-split");
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", up);
+  event.preventDefault();
+}
+
+/** Another window on this collection (and request): it reads the files, so unsaved edits stay here. */
+async function openInWindow(id: string | null) {
+  if (!workspace.value || !backend.openWindow) return;
+  try {
+    await backend.openWindow(workspace.value.root, id, workspace.value.name);
+    if (id && dirty.value.has(id)) flash(t("Opened in a new window, without the unsaved changes of this one"));
+  } catch (e) {
+    flash(String(e));
+  }
+}
+
 const SHORTCUTS: [string, string][] = [
   ["Ctrl+Enter", "Send the request"],
   ["Ctrl+S", "Save the request"],
@@ -1700,6 +1759,7 @@ const SHORTCUTS: [string, string][] = [
   ["Ctrl+W", "Close the tab"],
   ["Ctrl+Tab / Ctrl+Shift+Tab", "Next / previous tab"],
   ["Ctrl+V", "Paste a curl or a URL: new request (in the URL bar: fills this one)"],
+  ["Ctrl+Shift+L", "Response next to the request / below it"],
   ["Ctrl+/", "Show these shortcuts"],
   ["Esc", "Close dialogs"],
 ];
@@ -1734,6 +1794,9 @@ function onKey(event: KeyboardEvent) {
   } else if (key === "/") {
     event.preventDefault();
     showShortcuts.value = !showShortcuts.value;
+  } else if (key === "l" && event.shiftKey && !event.altKey) {
+    event.preventDefault();
+    toggleLayout();
   }
 }
 
@@ -1741,6 +1804,12 @@ onMounted(async () => {
   window.addEventListener("keydown", onKey);
   window.addEventListener("paste", onPaste);
   info.value = await coreInfo();
+  if (SECONDARY) {
+    await openRoot(startup.get("ws") ?? "");
+    const request = startup.get("req");
+    if (request) await nextTick(() => openRequestById(request));
+    return;
+  }
   const last = backend.persistent ? localStorage.getItem(LAST_ROOT) : "memory";
   if (backend.persistent) await reopenCollections(last);
   else if (last) await openRoot(last);
@@ -1979,6 +2048,7 @@ onBeforeUnmount(() => {
             </template>
             <template #default="{ close }">
               <button class="menu-item" @click="close(); copyLink(selected.id)">{{ $t("Copy link (pulpo://)") }}</button>
+              <button v-if="backend.openWindow" class="menu-item" @click="close(); openInWindow(selected.id)">{{ $t("Open in a new window") }}</button>
               <button class="menu-item" @click="close(); duplicateNode(selected.id)">{{ $t("Duplicate") }}</button>
               <span class="menu-sep"></span>
               <button class="menu-item danger" @click="confirmDelete ? (close(), deleteSelected()) : deleteSelected()">
@@ -2000,6 +2070,13 @@ onBeforeUnmount(() => {
         <button class="ghost small" @click="secretsOffer = null">{{ $t("Not now") }}</button>
       </div>
 
+      <div
+        ref="workEl"
+        class="work"
+        :class="layout"
+        :style="layout === 'side' ? { gridTemplateColumns: `minmax(0, ${split}fr) 9px minmax(0, ${100 - split}fr)` } : undefined"
+      >
+      <div class="pane">
       <RequestEditor
         ref="requestEditor"
         :key="selected.id"
@@ -2021,6 +2098,17 @@ onBeforeUnmount(() => {
         @save="save()"
         @cookies="showCookies = true"
       />
+      </div>
+      <div
+        v-if="layout === 'side'"
+        class="divider"
+        role="separator"
+        aria-orientation="vertical"
+        :title="$t('Drag to resize · double-click: half and half')"
+        @pointerdown="startSplit"
+        @dblclick="keepSplit(50)"
+      ></div>
+      <div class="pane">
 
       <MqttPanel
         v-if="isMqtt(selected.request)"
@@ -2070,6 +2158,8 @@ onBeforeUnmount(() => {
         @add-test="addTest"
         @save-example="saveExample"
       />
+      </div>
+      </div>
 
       <footer class="statusbar">
         <button class="link-plain" :title="$t('About Pulpo')" @click="showAbout = true">
@@ -2085,6 +2175,16 @@ onBeforeUnmount(() => {
       <span class="rail-rule"></span>
       <button class="icon-btn" :title="$t('Show as code: curl, fetch, Python, Java, Go, C#…')" @click="showCode = true">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 6.5 3 12l5.5 5.5M15.5 6.5 21 12l-5.5 5.5" /></svg>
+      </button>
+      <button
+        class="icon-btn"
+        :class="{ on: layout === 'side' }"
+        :title="layout === 'side' ? $t('Response below the request (Ctrl+Shift+L)') : $t('Response next to the request (Ctrl+Shift+L)')"
+        :aria-pressed="layout === 'side'"
+        @click="toggleLayout"
+      >
+        <svg v-if="layout === 'side'" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4zM4 12h16" /></svg>
+        <svg v-else viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4zM12 4v16" /></svg>
       </button>
       <button class="icon-btn" :title="$t('Cookies of this environment')" @click="showCookies = true">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 1 0 9 9a3 3 0 0 1-3.5-3.5A3 3 0 0 1 14 5a2 2 0 0 1-2-2zM8.5 10h.01M14 14.5h.01M9 15.5h.01M16.5 11h.01" /></svg>
@@ -2714,8 +2814,62 @@ main > * {
   flex: none;
 }
 /* The response panel takes the remaining height; below 240 px the page scrolls instead of overlapping. */
-main > :deep(.viewer) {
+.work.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  flex: 1 0 auto;
+}
+.work.stack > .pane:first-child {
+  flex: none;
+}
+.work .pane {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  min-height: 0;
+}
+.work.stack > .pane:last-child {
   flex: 1 0 240px;
+}
+.work .pane > :deep(.viewer) {
+  flex: 1 0 240px;
+}
+/* Side by side: each half scrolls by itself and the window does not. */
+.work.side {
+  display: grid;
+  flex: 1 1 0;
+  min-height: 320px;
+}
+.work.side > .pane {
+  overflow: auto;
+}
+.divider {
+  cursor: col-resize;
+  position: relative;
+  touch-action: none;
+}
+.divider::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 4px;
+  width: 1px;
+  background: var(--border);
+}
+.divider:hover::after {
+  left: 3px;
+  width: 3px;
+  background: var(--accent);
+}
+:global(body.dragging-split) {
+  cursor: col-resize;
+  user-select: none;
+}
+.icon-btn.on {
+  color: var(--accent);
 }
 .welcome {
   display: grid;
