@@ -25,6 +25,8 @@ use serde_json::{json, Value};
 use sha2::Sha256;
 use tokio_tungstenite::tungstenite::Message;
 
+pub mod fcm;
+
 /// Mozilla's push service, the one Firefox uses.
 pub const MOZILLA_PUSH: &str = "wss://push.services.mozilla.com/";
 
@@ -138,14 +140,14 @@ impl PushMessage {
     }
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
 }
 
-fn b64(bytes: &[u8]) -> String {
+pub(crate) fn b64(bytes: &[u8]) -> String {
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
@@ -333,6 +335,57 @@ pub fn encrypt_aes128gcm(p256dh: &str, auth: &str, plain: &[u8]) -> Result<Vec<u
     out.extend_from_slice(&sender_public);
     out.extend_from_slice(&sealed);
     Ok(out)
+}
+
+/// Encrypts as FCM does for web clients (`aesgcm`, one record): returns the body, the
+/// sender's public key (`Crypto-Key: dh=`) and the salt (`Encryption: salt=`).
+#[cfg(test)]
+pub(crate) fn encrypt_aesgcm(
+    p256dh: &str,
+    auth: &str,
+    plain: &[u8],
+) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let receiver = unb64(p256dh).unwrap();
+    let receiver_key = PublicKey::from_sec1_bytes(&receiver).unwrap();
+    let sender = SecretKey::random(&mut rand_core::OsRng);
+    let sender_public = sender
+        .public_key()
+        .to_encoded_point(false)
+        .as_bytes()
+        .to_vec();
+    let shared = p256::ecdh::diffie_hellman(sender.to_nonzero_scalar(), receiver_key.as_affine());
+    let salt = vec![9u8; 16];
+    let ikm = hkdf(
+        &unb64(auth).unwrap(),
+        shared.raw_secret_bytes(),
+        b"Content-Encoding: auth\0",
+        32,
+    );
+    let mut context = b"P-256\0\0\x41".to_vec();
+    context.extend_from_slice(&receiver);
+    context.extend_from_slice(b"\0\x41");
+    context.extend_from_slice(&sender_public);
+    let cek = hkdf(
+        &salt,
+        &ikm,
+        &[b"Content-Encoding: aesgcm\0".as_slice(), &context].concat(),
+        16,
+    );
+    let base = hkdf(
+        &salt,
+        &ikm,
+        &[b"Content-Encoding: nonce\0".as_slice(), &context].concat(),
+        12,
+    );
+    let record = [&[0u8, 0][..], plain].concat();
+    let sealed = Aes128Gcm::new_from_slice(&cek)
+        .unwrap()
+        .encrypt(
+            Nonce::from_slice(&record_nonce(&base, 0)),
+            record.as_slice(),
+        )
+        .unwrap();
+    (sealed, sender_public, salt)
 }
 
 // ------------------------------------------------------------------ Web Push service
