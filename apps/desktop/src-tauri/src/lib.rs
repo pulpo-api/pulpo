@@ -1484,15 +1484,17 @@ fn history_clear(root: String) -> Result<(), String> {
     pulpo_core::history::clear(Path::new(&root)).map_err(|e| e.to_string())
 }
 
-// ---- push notifications (B5.8): the subscription of each collection lives in the
-// keychain; its listener runs in the background (also with the panel closed) and
-// reconnects by itself.
+// ---- push notifications (B5.8): the Web Push subscription of each collection and the
+// FCM registration of each environment live in the keychain; their listeners run in the
+// background (also with the panel closed), reconnect by themselves and put each push in
+// the core's inbox, where flows wait for them.
 use pulpo_core::environment::SecretStore as _;
+use pulpo_core::push::fcm::{FcmRegistration, FirebaseConfig};
 use pulpo_core::push::{self, PushMessage, WebPushRegistration};
 
 #[derive(Default)]
 struct Pushes {
-    /// Collection root → the stop switch of its listener.
+    /// `root|webpush` or `root|fcm|environment` → the stop switch of its listener.
     listeners:
         std::sync::Mutex<std::collections::HashMap<String, tokio::sync::watch::Sender<bool>>>,
     /// Collection root → what arrived since Pulpo started, newest last.
@@ -1501,15 +1503,61 @@ struct Pushes {
 
 const PUSH_KEEP: usize = 200;
 
-fn push_key(root: &str) -> String {
-    environment::secret_key(Path::new(root), "_push", "webpush")
+fn webpush_of(root: &str) -> Option<WebPushRegistration> {
+    push::load_webpush(Path::new(root), &Keychain)
 }
 
-fn push_registration(root: &str) -> Result<Option<WebPushRegistration>, String> {
-    match Keychain.get(&push_key(root))? {
-        Some(text) => Ok(serde_json::from_str(&text).ok()),
-        None => Ok(None),
+fn fcm_of(root: &str, environment_id: Option<&str>) -> Option<FcmRegistration> {
+    push::load_fcm(Path::new(root), environment_id?, &Keychain)
+}
+
+/// The Firebase web config of an environment: a `firebaseConfig` variable holding the
+/// JSON the Firebase console gives, and/or `firebaseProjectId`, `firebaseApiKey`,
+/// `firebaseAppId` and `firebaseVapidKey`.
+fn firebase_config(root: &str, environment_id: &str) -> Result<FirebaseConfig, String> {
+    let vars = environment::variables_for(Path::new(root), environment_id, &Keychain)
+        .map_err(|e| e.to_string())?;
+    let whole: serde_json::Value = vars
+        .get("firebaseConfig")
+        .and_then(|text| serde_json::from_str(text).ok())
+        .unwrap_or(serde_json::Value::Null);
+    let pick = |name: &str, key: &str| {
+        vars.get(name)
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .or_else(|| whole.get(key).and_then(|v| v.as_str()).map(str::to_string))
+            .unwrap_or_default()
+    };
+    let config = FirebaseConfig {
+        project_id: pick("firebaseProjectId", "projectId"),
+        api_key: pick("firebaseApiKey", "apiKey"),
+        app_id: pick("firebaseAppId", "appId"),
+        vapid_key: Some(pick("firebaseVapidKey", "vapidKey")).filter(|v| !v.is_empty()),
+    };
+    let missing: Vec<&str> = [
+        ("firebaseProjectId", &config.project_id),
+        ("firebaseApiKey", &config.api_key),
+        ("firebaseAppId", &config.app_id),
+    ]
+    .iter()
+    .filter(|(_, v)| v.is_empty())
+    .map(|(n, _)| *n)
+    .collect();
+    if !missing.is_empty() {
+        return Err(format!(
+            "the environment has no Firebase config: add a firebaseConfig variable (the JSON of the Firebase console) or {}",
+            missing.join(", ")
+        ));
     }
+    Ok(config)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FcmState {
+    token: String,
+    project_id: String,
+    listening: bool,
 }
 
 #[derive(Serialize)]
@@ -1519,6 +1567,11 @@ struct PushState {
     subscription: Option<serde_json::Value>,
     vapid_key: Option<String>,
     listening: bool,
+    /// The FCM registration of the chosen environment.
+    fcm: Option<FcmState>,
+    /// The Firebase project the environment points to, or why it does not.
+    firebase_project: Option<String>,
+    firebase_problem: Option<String>,
     messages: Vec<PushMessage>,
 }
 
@@ -1526,22 +1579,50 @@ struct PushState {
 #[serde(rename_all = "camelCase")]
 struct PushEvent {
     root: String,
+    /// `webpush` or `fcm`.
+    source: String,
     message: Option<PushMessage>,
     /// Set when the listener lost the service (it retries) or stopped for good.
     problem: Option<String>,
     listening: bool,
 }
 
-fn push_state(root: &str, pushes: &Pushes) -> Result<PushState, String> {
-    let registration = push_registration(root)?;
+fn listener_key(root: &str, fcm_environment: Option<&str>) -> String {
+    match fcm_environment {
+        Some(env) => format!("{root}|fcm|{env}"),
+        None => format!("{root}|webpush"),
+    }
+}
+
+fn push_state(
+    root: &str,
+    environment_id: Option<&str>,
+    pushes: &Pushes,
+) -> Result<PushState, String> {
+    let web = webpush_of(root);
+    let fcm = fcm_of(root, environment_id);
+    let listeners = pushes.listeners.lock().map_err(|e| e.to_string())?;
+    let (firebase_project, firebase_problem) = match environment_id {
+        Some(env) => match firebase_config(root, env) {
+            Ok(config) => (Some(config.project_id), None),
+            Err(e) => (None, Some(e)),
+        },
+        None => (
+            None,
+            Some("choose an environment: each one points to its Firebase project".to_string()),
+        ),
+    };
     Ok(PushState {
-        subscription: registration.as_ref().map(WebPushRegistration::subscription),
-        vapid_key: registration.and_then(|r| r.vapid_key),
-        listening: pushes
-            .listeners
-            .lock()
-            .map_err(|e| e.to_string())?
-            .contains_key(root),
+        subscription: web.as_ref().map(WebPushRegistration::subscription),
+        vapid_key: web.and_then(|r| r.vapid_key),
+        listening: listeners.contains_key(&listener_key(root, None)),
+        fcm: fcm.map(|f| FcmState {
+            listening: listeners.contains_key(&listener_key(root, environment_id)),
+            token: f.token,
+            project_id: f.project_id,
+        }),
+        firebase_project,
+        firebase_problem,
         messages: pushes
             .messages
             .lock()
@@ -1552,55 +1633,71 @@ fn push_state(root: &str, pushes: &Pushes) -> Result<PushState, String> {
     })
 }
 
+enum Receiver {
+    Web(WebPushRegistration),
+    Fcm(FcmRegistration),
+}
+
 fn start_listening(
     app: &tauri::AppHandle,
     root: &str,
-    registration: WebPushRegistration,
+    key: String,
+    receiver: Receiver,
 ) -> Result<(), String> {
     let pushes = app.state::<Pushes>();
     let mut listeners = pushes.listeners.lock().map_err(|e| e.to_string())?;
-    if listeners.contains_key(root) {
+    if listeners.contains_key(&key) {
         return Ok(());
     }
     let (stop_tx, stop) = tokio::sync::watch::channel(false);
-    listeners.insert(root.to_string(), stop_tx);
+    listeners.insert(key.clone(), stop_tx);
     let (app, root) = (app.clone(), root.to_string());
+    let source = match receiver {
+        Receiver::Web(_) => "webpush",
+        Receiver::Fcm(_) => "fcm",
+    };
     tauri::async_runtime::spawn(async move {
+        let _guard = push::listening(Path::new(&root));
         let emit = |message: Option<PushMessage>, problem: Option<String>, listening: bool| {
             let _ = app.emit(
                 "push",
                 PushEvent {
                     root: root.clone(),
+                    source: source.into(),
                     message,
                     problem,
                     listening,
                 },
             );
         };
+        let mut received = Vec::new();
         loop {
             let (app2, root2) = (app.clone(), root.clone());
-            let result = push::webpush_listen(
-                &registration,
-                move |message| {
-                    if let Ok(mut all) = app2.state::<Pushes>().messages.lock() {
-                        let list = all.entry(root2.clone()).or_default();
-                        list.push(message.clone());
-                        let extra = list.len().saturating_sub(PUSH_KEEP);
-                        list.drain(..extra);
-                    }
-                    let _ = app2.emit(
-                        "push",
-                        PushEvent {
-                            root: root2.clone(),
-                            message: Some(message),
-                            problem: None,
-                            listening: true,
-                        },
-                    );
-                },
-                stop.clone(),
-            )
-            .await;
+            let on_message = move |message: PushMessage| {
+                push::deliver(Path::new(&root2), message.clone());
+                if let Ok(mut all) = app2.state::<Pushes>().messages.lock() {
+                    let list = all.entry(root2.clone()).or_default();
+                    list.push(message.clone());
+                    let extra = list.len().saturating_sub(PUSH_KEEP);
+                    list.drain(..extra);
+                }
+                let _ = app2.emit(
+                    "push",
+                    PushEvent {
+                        root: root2.clone(),
+                        source: message.source.clone(),
+                        message: Some(message),
+                        problem: None,
+                        listening: true,
+                    },
+                );
+            };
+            let result = match &receiver {
+                Receiver::Web(web) => push::webpush_listen(web, on_message, stop.clone()).await,
+                Receiver::Fcm(fcm) => {
+                    push::fcm::fcm_listen(fcm, &mut received, on_message, stop.clone()).await
+                }
+            };
             if *stop.borrow() {
                 break;
             }
@@ -1619,19 +1716,19 @@ fn start_listening(
             }
         }
         if let Ok(mut listeners) = app.state::<Pushes>().listeners.lock() {
-            listeners.remove(&root);
+            listeners.remove(&key);
         }
         emit(None, None, false);
     });
     Ok(())
 }
 
-fn stop_listening(root: &str, pushes: &Pushes) -> Result<(), String> {
+fn stop_listening(key: &str, pushes: &Pushes) -> Result<(), String> {
     if let Some(stop) = pushes
         .listeners
         .lock()
         .map_err(|e| e.to_string())?
-        .remove(root)
+        .remove(key)
     {
         let _ = stop.send(true);
     }
@@ -1639,8 +1736,12 @@ fn stop_listening(root: &str, pushes: &Pushes) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn push_state_of(root: String, pushes: tauri::State<'_, Pushes>) -> Result<PushState, String> {
-    push_state(&root, &pushes)
+fn push_state_of(
+    root: String,
+    environment_id: Option<String>,
+    pushes: tauri::State<'_, Pushes>,
+) -> Result<PushState, String> {
+    push_state(&root, environment_id.as_deref(), &pushes)
 }
 
 /// Subscribes the collection to Web Push (replacing an earlier subscription) and listens.
@@ -1648,39 +1749,75 @@ fn push_state_of(root: String, pushes: tauri::State<'_, Pushes>) -> Result<PushS
 async fn push_subscribe(
     app: tauri::AppHandle,
     root: String,
+    environment_id: Option<String>,
     vapid_key: Option<String>,
 ) -> Result<PushState, String> {
     let registration = push::webpush_register(push::MOZILLA_PUSH, vapid_key.as_deref()).await?;
-    {
-        let pushes = app.state::<Pushes>();
-        stop_listening(&root, &pushes)?;
-    }
+    let key = listener_key(&root, None);
+    stop_listening(&key, &app.state::<Pushes>())?;
     let text = serde_json::to_string(&registration).map_err(|e| e.to_string())?;
-    Keychain.set(&push_key(&root), &text)?;
+    Keychain.set(&push::webpush_slot(Path::new(&root)), &text)?;
     // The listener of the old subscription may still be closing.
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    start_listening(&app, &root, registration)?;
-    push_state(&root, &app.state::<Pushes>())
+    start_listening(&app, &root, key, Receiver::Web(registration))?;
+    push_state(&root, environment_id.as_deref(), &app.state::<Pushes>())
 }
 
-/// Starts listening if the collection has a subscription (nothing otherwise).
+/// Registers Pulpo in the Firebase project of the environment (replacing an earlier
+/// registration) and listens.
 #[tauri::command]
-fn push_listen(app: tauri::AppHandle, root: String) -> Result<bool, String> {
-    match push_registration(&root)? {
-        Some(registration) => start_listening(&app, &root, registration).map(|_| true),
-        None => Ok(false),
+async fn push_fcm_register(
+    app: tauri::AppHandle,
+    root: String,
+    environment_id: String,
+) -> Result<PushState, String> {
+    let config = firebase_config(&root, &environment_id)?;
+    let registration = push::fcm::fcm_register(&config).await?;
+    let key = listener_key(&root, Some(&environment_id));
+    stop_listening(&key, &app.state::<Pushes>())?;
+    let text = serde_json::to_string(&registration).map_err(|e| e.to_string())?;
+    Keychain.set(&push::fcm_slot(Path::new(&root), &environment_id), &text)?;
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    start_listening(&app, &root, key, Receiver::Fcm(registration))?;
+    push_state(&root, Some(&environment_id), &app.state::<Pushes>())
+}
+
+/// Starts the listeners the collection (and its environment) has registrations for.
+#[tauri::command]
+fn push_listen(
+    app: tauri::AppHandle,
+    root: String,
+    environment_id: Option<String>,
+) -> Result<bool, String> {
+    let mut any = false;
+    if let Some(web) = webpush_of(&root) {
+        start_listening(&app, &root, listener_key(&root, None), Receiver::Web(web))?;
+        any = true;
     }
+    if let Some(fcm) = fcm_of(&root, environment_id.as_deref()) {
+        start_listening(
+            &app,
+            &root,
+            listener_key(&root, environment_id.as_deref()),
+            Receiver::Fcm(fcm),
+        )?;
+        any = true;
+    }
+    Ok(any)
 }
 
+/// Forgets the Web Push subscription, or the FCM registration of `fcm_environment`.
 #[tauri::command]
-fn push_forget(root: String, pushes: tauri::State<'_, Pushes>) -> Result<(), String> {
-    stop_listening(&root, &pushes)?;
-    Keychain.delete(&push_key(&root))?;
-    pushes
-        .messages
-        .lock()
-        .map_err(|e| e.to_string())?
-        .remove(&root);
+fn push_forget(
+    root: String,
+    fcm_environment: Option<String>,
+    pushes: tauri::State<'_, Pushes>,
+) -> Result<(), String> {
+    stop_listening(&listener_key(&root, fcm_environment.as_deref()), &pushes)?;
+    match &fcm_environment {
+        Some(env) => Keychain.delete(&push::fcm_slot(Path::new(&root), env))?,
+        None => Keychain.delete(&push::webpush_slot(Path::new(&root)))?,
+    }
     Ok(())
 }
 
@@ -1694,11 +1831,10 @@ fn push_clear(root: String, pushes: tauri::State<'_, Pushes>) -> Result<(), Stri
     Ok(())
 }
 
-/// Sends a push to the collection's own subscription, as a backend would.
+/// Sends a push to the collection's own Web Push subscription, as a backend would.
 #[tauri::command]
 async fn push_send_test(root: String, payload: String) -> Result<u16, String> {
-    let registration =
-        push_registration(&root)?.ok_or("this collection has no push subscription yet")?;
+    let registration = webpush_of(&root).ok_or("this collection has no push subscription yet")?;
     push::send_test(
         &registration.endpoint,
         &registration.keys.public_key,
@@ -2698,6 +2834,7 @@ pub fn run() {
             capture_start,
             push_state_of,
             push_subscribe,
+            push_fcm_register,
             push_listen,
             push_forget,
             push_clear,

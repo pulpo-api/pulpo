@@ -97,6 +97,23 @@ pub enum Step {
         #[serde(flatten)]
         control: Control,
     },
+    /// Waits for a push to Pulpo's own registrations (B5.8).
+    Push {
+        /// How long to wait for it: `30s`, `1m`.
+        #[serde(deserialize_with = "text_or_number")]
+        push: String,
+        /// Only a push whose payload contains this (`{{variables}}` allowed).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        contains: Option<String>,
+        /// Variable → JSONPath into the push payload.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        save: BTreeMap<String, String>,
+        /// Conditions on the push: `{{$push.title}} == Pedido listo`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        check: Vec<String>,
+        #[serde(flatten)]
+        control: Control,
+    },
 }
 
 impl Step {
@@ -104,7 +121,8 @@ impl Step {
         match self {
             Step::Request { control, .. }
             | Step::Flow { control, .. }
-            | Step::Wait { control, .. } => control,
+            | Step::Wait { control, .. }
+            | Step::Push { control, .. } => control,
         }
     }
 
@@ -330,6 +348,7 @@ pub fn to_yaml(flow: &Flow) -> String {
             Step::Request { request, .. } => ("request", request),
             Step::Flow { flow, .. } => ("flow", flow),
             Step::Wait { wait, .. } => ("wait", wait),
+            Step::Push { push, .. } => ("push", push),
         };
         out.push_str(&format!("  - {first}: {}\n", quote(value)));
         let control = step.control();
@@ -373,6 +392,28 @@ pub fn to_yaml(flow: &Flow) -> String {
                         retry.times,
                         quote(&retry.every)
                     ));
+                }
+            }
+            Step::Push {
+                contains,
+                save,
+                check,
+                ..
+            } => {
+                if let Some(contains) = contains {
+                    out.push_str(&format!("    contains: {}\n", quote(contains)));
+                }
+                if !save.is_empty() {
+                    out.push_str("    save:\n");
+                    for (var, path) in save {
+                        out.push_str(&format!("      {var}: {}\n", quote(path)));
+                    }
+                }
+                if !check.is_empty() {
+                    out.push_str("    check:\n");
+                    for condition in check {
+                        out.push_str(&format!("      - {}\n", quote(condition)));
+                    }
                 }
             }
             Step::Flow { .. } | Step::Wait { .. } => {}
@@ -492,6 +533,22 @@ fn expand(
                 target: wait.clone(),
                 name: format!("Wait {wait}"),
                 problem: duration(wait).err(),
+                ..base
+            }),
+            Step::Push {
+                push,
+                contains,
+                save,
+                ..
+            } => out.push(PlanNode {
+                kind: "push".into(),
+                target: push.clone(),
+                name: match contains {
+                    Some(c) => format!("Wait for a push with \"{c}\" ({push})"),
+                    None => format!("Wait for a push ({push})"),
+                },
+                save: save.keys().cloned().collect(),
+                problem: duration(push).err(),
                 ..base
             }),
             Step::Request {
@@ -768,6 +825,8 @@ struct Runner<'a> {
     report: FlowReport,
     failed: bool,
     last_status: Option<u16>,
+    /// The inbox mark a push step waits after: the flow's start, then the last push taken.
+    push_mark: u64,
 }
 
 impl Runner<'_> {
@@ -797,7 +856,7 @@ impl Runner<'_> {
         let inside: Vec<String> = self
             .nodes
             .iter()
-            .filter(|n| n.kind == "request" || n.kind == "wait")
+            .filter(|n| matches!(n.kind.as_str(), "request" | "wait" | "push"))
             .filter(|n| n.path == path || n.path.starts_with(&format!("{path}.")))
             .map(|n| n.path.clone())
             .collect();
@@ -871,6 +930,7 @@ impl Runner<'_> {
                         Step::Wait { wait, .. } => {
                             self.wait(&mut *on_step, wait, &path, iteration).await
                         }
+                        Step::Push { .. } => self.push(&mut *on_step, step, &path, iteration).await,
                         Step::Flow { flow: sub, .. } => {
                             // `plan` already refused cycles and missing flows.
                             if let Ok(subflow) = load_flow(self.root, sub) {
@@ -920,6 +980,125 @@ impl Runner<'_> {
                 },
             ),
         }
+    }
+
+    async fn push(
+        &mut self,
+        on_step: OnStep<'_>,
+        step: &Step,
+        path: &str,
+        iteration: Option<String>,
+    ) {
+        let Step::Push {
+            push,
+            contains,
+            save,
+            check,
+            ..
+        } = step
+        else {
+            return;
+        };
+        let event = StepEvent {
+            path: path.to_string(),
+            iteration,
+            ..Default::default()
+        };
+        let failed = |note: String| StepEvent {
+            state: "failed".into(),
+            note: Some(note),
+            ..event.clone()
+        };
+        let timeout = match duration(push) {
+            Ok(d) => d,
+            Err(e) => return self.emit(on_step, failed(e)),
+        };
+        if !crate::push::is_listening(self.root) {
+            return self.emit(
+                on_step,
+                failed("nothing listens for pushes: subscribe in Push notifications first".into()),
+            );
+        }
+        let vars = self.condition_vars();
+        // A value that is not there is looked for as written, never as "anything".
+        let contains = contains
+            .as_ref()
+            .map(|c| crate::variables::resolve_text(c, &vars, &mut Default::default()))
+            .filter(|c| !c.is_empty());
+        on_step(&StepEvent {
+            state: "running".into(),
+            note: Some(format!("waiting up to {push}")),
+            ..event.clone()
+        });
+        let started = std::time::Instant::now();
+        let (seq, message) =
+            match crate::push::wait_for(self.root, self.push_mark, contains.as_deref(), timeout)
+                .await
+            {
+                Ok(found) => found,
+                Err(e) => return self.emit(on_step, failed(e)),
+            };
+        self.push_mark = seq;
+        let mut report = RunReport {
+            name: format!("{path} · push: {}", message.title),
+            ..Default::default()
+        };
+        let mut saved = BTreeMap::new();
+        for (var, json_path) in save {
+            match crate::query::json_path(&message.text, json_path) {
+                Ok(values) if !values.is_empty() => {
+                    let text = if values.len() == 1 {
+                        value_text(&values[0])
+                    } else {
+                        serde_json::Value::Array(values).to_string()
+                    };
+                    self.vars.insert(var.clone(), text.clone());
+                    saved.insert(var.clone(), text);
+                }
+                Ok(_) => report.tests.push(TestResult {
+                    name: format!("save {var}"),
+                    passed: false,
+                    error: Some(format!("{json_path} found nothing in the push")),
+                }),
+                Err(e) => report.tests.push(TestResult {
+                    name: format!("save {var}"),
+                    passed: false,
+                    error: Some(format!("{json_path}: {e}")),
+                }),
+            }
+        }
+        let mut vars = self.condition_vars();
+        vars.insert("$push.title".into(), message.title.clone());
+        vars.insert("$push.body".into(), message.body.clone());
+        vars.insert("$push.text".into(), message.text.clone());
+        vars.insert("$push.data".into(), value_text(&message.data));
+        for condition in check {
+            let passed = holds(condition, &vars);
+            report.tests.push(TestResult {
+                name: condition.clone(),
+                passed,
+                error: (!passed).then(|| format!("not true for this push: {}", message.text)),
+            });
+        }
+        let passed = report.passed();
+        self.emit(
+            on_step,
+            StepEvent {
+                state: if passed { "passed" } else { "failed" }.into(),
+                note: Some(format!(
+                    "\"{}\" after {:.1} s",
+                    if message.title.is_empty() {
+                        &message.text
+                    } else {
+                        &message.title
+                    },
+                    started.elapsed().as_secs_f32()
+                )),
+                report: Some(report),
+                saved,
+                ..event
+            },
+        );
     }
 
     async fn request(
@@ -1125,13 +1304,24 @@ pub async fn run_flow_with(
         },
         failed: false,
         last_status: None,
+        push_mark: crate::push::inbox_mark(),
     };
+    // Outside the app nobody listens for pushes: the flow does, while it runs.
+    let listener =
+        if runner.nodes.iter().any(|n| n.kind == "push") && !crate::push::is_listening(root) {
+            crate::push::listen_for_run(root, environment_id, store)
+        } else {
+            None
+        };
     runner.steps(&mut *on_step, flow, String::new()).await;
+    if let Some(listener) = listener {
+        let _ = listener.send(true);
+    }
     // What never ran because an earlier step failed.
     let pending: Vec<String> = runner
         .nodes
         .iter()
-        .filter(|n| n.kind == "request" || n.kind == "wait")
+        .filter(|n| matches!(n.kind.as_str(), "request" | "wait" | "push"))
         .filter(|n| !runner.report.steps.iter().any(|s| s.path == n.path))
         .map(|n| n.path.clone())
         .collect();
@@ -1912,5 +2102,84 @@ steps:
         assert!(body.contains("\"userId\": {{userId}}"), "{body}");
         assert!(body.contains("\"rut\": \"22222222-2\""), "{body}");
         assert!(body.contains("\"x\": \"a{{b\""), "{body}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn waits_for_a_push_saves_from_it_and_checks_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        init_workspace(root, "Push").unwrap();
+        let yaml = r#"version: 1
+name: "Push"
+steps:
+  - push: 3s
+    contains: "{{order}}"
+    save:
+      state: "$.data.state"
+    check:
+      - "{{$push.title}} == Pedido listo"
+  - push: 200ms
+    check:
+      - "{{$push.body}} contains nunca"
+"#;
+        fs::create_dir_all(root.join(FLOWS_DIR)).unwrap();
+        fs::write(root.join("flows/push.flow.yaml"), yaml).unwrap();
+        let flow = load_flow(root, "push").unwrap();
+        let again = save_flow(root, &flow).unwrap();
+        assert_eq!(load_flow(root, &again.id).unwrap().steps, flow.steps);
+        assert_eq!(plan(root, "push").unwrap()[0].kind, "push");
+
+        let store = crate::environment::MemoryStore::default();
+        // Nobody listens: the step says what to do.
+        let report = run_flow(root, "push", None, &store, &mut |_| {})
+            .await
+            .unwrap();
+        assert!(report.steps[0]
+            .note
+            .as_deref()
+            .unwrap()
+            .contains("nothing listens"));
+
+        let _guard = crate::push::listening(root);
+        // A push from before the run does not count.
+        crate::push::deliver(
+            root,
+            crate::push::PushMessage::from_payload(
+                "fcm",
+                r#"{"notification":{"title":"Viejo"},"data":{"order":"{{order}}"}}"#.into(),
+            ),
+        );
+        let target = root.to_path_buf();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            crate::push::deliver(
+                &target,
+                crate::push::PushMessage::from_payload(
+                    "fcm",
+                    r#"{"notification":{"title":"Otra"}}"#.into(),
+                ),
+            );
+            crate::push::deliver(
+                &target,
+                crate::push::PushMessage::from_payload(
+                    "fcm",
+                    r#"{"notification":{"title":"Pedido listo","body":"El {{order}}"},"data":{"state":"READY"}}"#.into(),
+                ),
+            );
+        });
+        let report = run_flow(root, "push", None, &store, &mut |_| {})
+            .await
+            .unwrap();
+        // `{{order}}` is not a variable here, so it is looked for as written.
+        assert_eq!(report.steps[0].state, "passed", "{:?}", report.steps[0]);
+        assert_eq!(report.steps[0].saved["state"], "READY");
+        // The second step only sees pushes after the first one's: none comes.
+        assert_eq!(report.steps[1].state, "failed");
+        assert!(report.steps[1]
+            .note
+            .as_deref()
+            .unwrap()
+            .contains("no push arrived"));
+        assert!(!report.passed);
     }
 }

@@ -97,7 +97,12 @@ impl Session {
                     environment::load_environment(root, id, store, false).map(|e| (vars, e.name))
                 })
                 .map_err(|e| e.to_string())?,
-            None => (Variables::new(), String::new()),
+            None => (
+                crate::push::push_variables(root, None, store)
+                    .into_iter()
+                    .collect(),
+                String::new(),
+            ),
         };
         Ok(Session {
             environment_id: environment_id.map(str::to_string),

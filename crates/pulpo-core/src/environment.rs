@@ -483,7 +483,7 @@ pub fn variables_for(
     store: &dyn SecretStore,
 ) -> Result<Variables, CollectionError> {
     let env = load_environment(root, id, store, true)?;
-    Ok(env
+    let mut vars: Variables = env
         .variables
         .into_iter()
         .filter_map(|v| {
@@ -496,7 +496,12 @@ pub fn variables_for(
             };
             value.map(|value| (v.name, value))
         })
-        .collect())
+        .collect();
+    // Pulpo's own push registrations (B5.8), unless the environment has its own value.
+    for (name, value) in crate::push::push_variables(root, Some(id), store) {
+        vars.entry(name).or_insert(value);
+    }
+    Ok(vars)
 }
 
 #[cfg(test)]

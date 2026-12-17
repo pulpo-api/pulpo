@@ -670,7 +670,7 @@ export interface WsConnection {
 export interface FlowPlanNode {
   path: string;
   depth: number;
-  kind: "request" | "flow" | "wait" | "missing";
+  kind: "request" | "flow" | "wait" | "push" | "missing";
   condition?: string;
   forEach?: string;
   retry?: string;
@@ -814,11 +814,17 @@ export interface PushState {
   subscription: { endpoint: string; keys: { p256dh: string; auth: string } } | null;
   vapidKey: string | null;
   listening: boolean;
+  /** The FCM registration of the chosen environment. */
+  fcm: { token: string; projectId: string; listening: boolean } | null;
+  /** The Firebase project the environment points to, or why it does not. */
+  firebaseProject: string | null;
+  firebaseProblem: string | null;
   messages: PushMessage[];
 }
 
 export interface PushEvent {
   root: string;
+  source: "webpush" | "fcm";
   message: PushMessage | null;
   problem: string | null;
   listening: boolean;
@@ -1146,10 +1152,12 @@ export interface WorkspaceBackend {
   pluginsList?(root: string): Promise<PluginInfo[]>;
   pluginCreate?(root: string, name: string): Promise<string>;
   /** Desktop only: push notifications of a collection (B5.8). */
-  pushState?(root: string): Promise<PushState>;
-  pushSubscribe?(root: string, vapidKey: string | null): Promise<PushState>;
-  pushListen?(root: string): Promise<boolean>;
-  pushForget?(root: string): Promise<void>;
+  pushState?(root: string, environmentId: string): Promise<PushState>;
+  pushSubscribe?(root: string, environmentId: string, vapidKey: string | null): Promise<PushState>;
+  pushFcmRegister?(root: string, environmentId: string): Promise<PushState>;
+  pushListen?(root: string, environmentId: string): Promise<boolean>;
+  /** Forgets the Web Push subscription, or the FCM registration of `fcmEnvironment`. */
+  pushForget?(root: string, fcmEnvironment: string | null): Promise<void>;
   pushClear?(root: string): Promise<void>;
   pushSendTest?(root: string, payload: string): Promise<number>;
   onPush?(handler: (event: PushEvent) => void): Promise<() => void>;
@@ -1441,10 +1449,12 @@ const tauriBackend: WorkspaceBackend = {
   historyClear: (root) => invoke<void>("history_clear", { root }),
   pluginsList: (root) => invoke<PluginInfo[]>("plugins_list", { root }),
   pluginCreate: (root, name) => invoke<string>("plugin_create", { root, name }),
-  pushState: (root) => invoke<PushState>("push_state_of", { root }),
-  pushSubscribe: (root, vapidKey) => invoke<PushState>("push_subscribe", { root, vapidKey }),
-  pushListen: (root) => invoke<boolean>("push_listen", { root }),
-  pushForget: (root) => invoke<void>("push_forget", { root }),
+  pushState: (root, environmentId) => invoke<PushState>("push_state_of", { root, environmentId: environmentId || null }),
+  pushSubscribe: (root, environmentId, vapidKey) =>
+    invoke<PushState>("push_subscribe", { root, environmentId: environmentId || null, vapidKey }),
+  pushFcmRegister: (root, environmentId) => invoke<PushState>("push_fcm_register", { root, environmentId }),
+  pushListen: (root, environmentId) => invoke<boolean>("push_listen", { root, environmentId: environmentId || null }),
+  pushForget: (root, fcmEnvironment) => invoke<void>("push_forget", { root, fcmEnvironment }),
   pushClear: (root) => invoke<void>("push_clear", { root }),
   pushSendTest: (root, payload) => invoke<number>("push_send_test", { root, payload }),
   async onPush(handler) {

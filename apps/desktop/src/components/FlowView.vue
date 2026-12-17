@@ -50,7 +50,7 @@ onUnmounted(() => unlisten?.());
 watch(() => props.flowId, load);
 
 const broken = computed(() => nodes.value.filter((n) => n.problem));
-const requestCount = computed(() => nodes.value.filter((n) => n.kind === "request" || n.kind === "wait").length);
+const requestCount = computed(() => nodes.value.filter((n) => n.kind === "request" || n.kind === "wait" || n.kind === "push").length);
 const done = computed(() => Object.values(states.value).filter((s) => s.state === "passed" || s.state === "failed"));
 const failed = computed(() => done.value.some((s) => s.state === "failed"));
 const totalMs = computed(() => done.value.reduce((sum, s) => sum + (s.report?.response?.durationMs ?? 0), 0));
@@ -343,9 +343,10 @@ function prettyBody(body: string): string {
               <span v-if="node.condition" class="chip when">{{ $t("if {0}", { 0: node.condition }) }}</span>
               <span v-if="node.forEach" class="chip loop">{{ $t("for each {0}", { 0: node.forEach }) }}</span>
             </template>
-            <template v-else-if="node.kind === 'wait'">
-              <span class="sub">⏱</span>
+            <template v-else-if="node.kind === 'wait' || node.kind === 'push'">
+              <span class="sub">{{ node.kind === "push" ? "🔔" : "⏱" }}</span>
               <span class="name">{{ node.name }}</span>
+              <span v-for="v in node.save" :key="v" class="chip">→ {{ v }}</span>
               <span v-if="node.condition" class="chip when">{{ $t("if {0}", { 0: node.condition }) }}</span>
               <span class="status">{{ statusText(node) }}</span>
             </template>
@@ -438,7 +439,7 @@ function prettyBody(body: string): string {
       <footer>
         <span class="muted small">
           Steps: <code>- request: &lt;id&gt;</code> (<code>save:</code>, <code>expect: {status}</code>,
-          <code>retry: {until, times, every}</code>), <code>- flow: &lt;id&gt;</code> {{ $t("or") }} <code>- wait: 2s</code>{{ $t("; any step can have") }} <code>if: "{{ "{{" }}role}} == admin"</code> {{ $t("and") }} <code>forEach: "{{ "{{" }}ids}}"</code> +
+          <code>retry: {until, times, every}</code>), <code>- flow: &lt;id&gt;</code>, <code>- push: 30s</code> (<code>contains:</code>, <code>save:</code>, <code>check:</code>) {{ $t("or") }} <code>- wait: 2s</code>{{ $t("; any step can have") }} <code>if: "{{ "{{" }}role}} == admin"</code> {{ $t("and") }} <code>forEach: "{{ "{{" }}ids}}"</code> +
           <code>as: id</code>{{ $t(". Ctrl+S saves.") }}
         </span>
         <button class="ghost" :disabled="yaml === savedYaml" @click="yaml = savedYaml">{{ $t("Discard") }}</button>

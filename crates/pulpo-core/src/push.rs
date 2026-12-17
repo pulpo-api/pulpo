@@ -337,6 +337,210 @@ pub fn encrypt_aes128gcm(p256dh: &str, auth: &str, plain: &[u8]) -> Result<Vec<u
     Ok(out)
 }
 
+// ------------------------------------------------------------------ keychain and variables
+
+/// The keychain slot of a collection's Web Push subscription.
+pub fn webpush_slot(root: &std::path::Path) -> String {
+    crate::environment::secret_key(root, "_push", "webpush")
+}
+
+/// The keychain slot of an environment's FCM registration (each environment points to
+/// its own Firebase project).
+pub fn fcm_slot(root: &std::path::Path, environment_id: &str) -> String {
+    crate::environment::secret_key(root, environment_id, "_push.fcm")
+}
+
+pub fn load_webpush(
+    root: &std::path::Path,
+    store: &dyn crate::environment::SecretStore,
+) -> Option<WebPushRegistration> {
+    let text = store.get(&webpush_slot(root)).ok()??;
+    serde_json::from_str(&text).ok()
+}
+
+pub fn load_fcm(
+    root: &std::path::Path,
+    environment_id: &str,
+    store: &dyn crate::environment::SecretStore,
+) -> Option<fcm::FcmRegistration> {
+    let text = store.get(&fcm_slot(root, environment_id)).ok()??;
+    serde_json::from_str(&text).ok()
+}
+
+/// `{{pushToken}}` (FCM), `{{pushSubscription}}` and `{{pushEndpoint}}` (Web Push):
+/// Pulpo's own registrations, for requests that hand them to the backend.
+pub fn push_variables(
+    root: &std::path::Path,
+    environment_id: Option<&str>,
+    store: &dyn crate::environment::SecretStore,
+) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    if let Some(fcm) = environment_id.and_then(|id| load_fcm(root, id, store)) {
+        out.push(("pushToken".to_string(), fcm.token));
+    }
+    if let Some(web) = load_webpush(root, store) {
+        out.push((
+            "pushSubscription".to_string(),
+            web.subscription().to_string(),
+        ));
+        out.push(("pushEndpoint".to_string(), web.endpoint));
+    }
+    out
+}
+
+// ------------------------------------------------------------------ the inbox
+
+/// Every push that arrived while Pulpo runs, for flows that wait for one. Listeners put
+/// what they receive here; a flow step takes the first one after its starting point.
+struct Inbox {
+    next: u64,
+    items: std::collections::VecDeque<(u64, String, PushMessage)>,
+    /// Collection roots someone listens for, and how many listeners each has.
+    listening: std::collections::HashMap<String, usize>,
+}
+
+const INBOX_KEEP: usize = 500;
+
+fn inbox() -> &'static std::sync::Mutex<Inbox> {
+    static INBOX: std::sync::OnceLock<std::sync::Mutex<Inbox>> = std::sync::OnceLock::new();
+    INBOX.get_or_init(|| {
+        std::sync::Mutex::new(Inbox {
+            next: 1,
+            items: Default::default(),
+            listening: Default::default(),
+        })
+    })
+}
+
+fn arrived() -> &'static tokio::sync::Notify {
+    static ARRIVED: std::sync::OnceLock<tokio::sync::Notify> = std::sync::OnceLock::new();
+    ARRIVED.get_or_init(tokio::sync::Notify::new)
+}
+
+fn root_key(root: &std::path::Path) -> String {
+    root.to_string_lossy()
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_lowercase()
+}
+
+/// Puts a push in the inbox of a collection.
+pub fn deliver(root: &std::path::Path, message: PushMessage) {
+    if let Ok(mut inbox) = inbox().lock() {
+        let seq = inbox.next;
+        inbox.next += 1;
+        inbox.items.push_back((seq, root_key(root), message));
+        while inbox.items.len() > INBOX_KEEP {
+            inbox.items.pop_front();
+        }
+    }
+    arrived().notify_waiters();
+}
+
+/// Where the inbox stands now: a flow waits only for pushes after this.
+pub fn inbox_mark() -> u64 {
+    inbox().lock().map(|i| i.next - 1).unwrap_or(0)
+}
+
+/// Says that someone listens for a collection while the guard lives.
+pub struct ListenGuard(String);
+
+pub fn listening(root: &std::path::Path) -> ListenGuard {
+    let key = root_key(root);
+    if let Ok(mut inbox) = inbox().lock() {
+        *inbox.listening.entry(key.clone()).or_default() += 1;
+    }
+    ListenGuard(key)
+}
+
+impl Drop for ListenGuard {
+    fn drop(&mut self) {
+        if let Ok(mut inbox) = inbox().lock() {
+            if let Some(n) = inbox.listening.get_mut(&self.0) {
+                *n -= 1;
+                if *n == 0 {
+                    inbox.listening.remove(&self.0);
+                }
+            }
+        }
+    }
+}
+
+pub fn is_listening(root: &std::path::Path) -> bool {
+    inbox()
+        .lock()
+        .map(|i| i.listening.contains_key(&root_key(root)))
+        .unwrap_or(false)
+}
+
+/// The first push of the collection after `after` whose payload contains `contains`
+/// (when given), waiting up to `timeout` for it.
+pub async fn wait_for(
+    root: &std::path::Path,
+    after: u64,
+    contains: Option<&str>,
+    timeout: Duration,
+) -> Result<(u64, PushMessage), String> {
+    let key = root_key(root);
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let notified = arrived().notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if let Ok(inbox) = inbox().lock() {
+            let found = inbox.items.iter().find(|(seq, r, m)| {
+                *seq > after && *r == key && contains.is_none_or(|c| m.text.contains(c))
+            });
+            if let Some((seq, _, message)) = found {
+                return Ok((*seq, message.clone()));
+            }
+        }
+        if tokio::time::timeout_at(deadline, notified).await.is_err() {
+            return Err(match contains {
+                Some(c) => format!(
+                    "no push containing \"{c}\" arrived in {} s",
+                    timeout.as_secs()
+                ),
+                None => format!("no push arrived in {} s", timeout.as_secs()),
+            });
+        }
+    }
+}
+
+/// Listens with the collection's registrations (Web Push, and FCM of the environment)
+/// until the returned switch is dropped or set: for a flow run outside the app.
+/// `None` when the collection has no registration.
+pub fn listen_for_run(
+    root: &std::path::Path,
+    environment_id: Option<&str>,
+    store: &dyn crate::environment::SecretStore,
+) -> Option<tokio::sync::watch::Sender<bool>> {
+    let web = load_webpush(root, store);
+    let fcm = environment_id.and_then(|id| load_fcm(root, id, store));
+    if web.is_none() && fcm.is_none() {
+        return None;
+    }
+    let (stop_tx, stop) = tokio::sync::watch::channel(false);
+    if let Some(web) = web {
+        let (root, stop) = (root.to_path_buf(), stop.clone());
+        tokio::spawn(async move {
+            let _guard = listening(&root);
+            let target = root.clone();
+            let _ = webpush_listen(&web, move |m| deliver(&target, m), stop).await;
+        });
+    }
+    if let Some(fcm) = fcm {
+        let root = root.to_path_buf();
+        tokio::spawn(async move {
+            let _guard = listening(&root);
+            let target = root.clone();
+            let _ =
+                fcm::fcm_listen(&fcm, &mut Vec::new(), move |m| deliver(&target, m), stop).await;
+        });
+    }
+    Some(stop_tx)
+}
+
 /// Encrypts as FCM does for web clients (`aesgcm`, one record): returns the body, the
 /// sender's public key (`Crypto-Key: dh=`) and the salt (`Encryption: salt=`).
 #[cfg(test)]

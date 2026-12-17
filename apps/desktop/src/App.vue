@@ -1586,10 +1586,11 @@ const showCapture = ref(false);
 // ---- push notifications (B5.8): a collection with a subscription listens as soon as it is
 // open, and a push says so even with the panel closed.
 const showPush = ref(false);
+const activeEnvName = computed(() => environments.value.find((e) => e.id === activeEnvId.value)?.name ?? "");
 watch(
-  () => workspace.value?.root,
-  (root) => {
-    if (root) void backend.pushListen?.(root).catch(() => undefined);
+  () => [workspace.value?.root, activeEnvId.value] as const,
+  ([root, env]) => {
+    if (root) void backend.pushListen?.(root, env).catch(() => undefined);
   },
   { immediate: true },
 );
@@ -2358,7 +2359,14 @@ onBeforeUnmount(() => {
     <MockPanel v-if="showMock && workspace" :workspace="workspace" @close="showMock = false" />
     <AiPanel v-if="showAi && workspace" v-model:live="aiLive" :workspace="workspace" @close="showAi = false" />
     <PluginsPanel v-if="showPlugins && workspace" :root="workspace.root" @close="showPlugins = false" />
-    <PushPanel v-if="showPush && workspace" :root="workspace.root" :collection="workspace.name" @close="showPush = false" />
+    <PushPanel
+      v-if="showPush && workspace"
+      :root="workspace.root"
+      :collection="workspace.name"
+      :environment-id="activeEnvId"
+      :environment-name="activeEnvName"
+      @close="showPush = false"
+    />
     <CapturePanel
       v-if="showCapture && workspace"
       :root="workspace.root"
