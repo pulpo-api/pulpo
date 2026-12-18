@@ -118,6 +118,9 @@ COMMANDS:
     account [list | use ACCOUNT | use --none] [-w DIR]
                Git accounts (added in the app: browser, code or token) and the
                one this collection pulls, pushes and commits with.
+    license [show | add KEY | remove]
+               A company licence on this computer (the same one the app shows).
+               Pulpo is complete and free; a licence never blocks anything.
     history [QUERY] [-w DIR] [-n N] [--clear]
                What the app sent, newest first (.pulpo/history.jsonl, local):
                time, status, method, request and environment.
@@ -192,6 +195,7 @@ fn main() -> ExitCode {
         Some("flow") => run_flow_command(&args[1..]),
         Some("history") => run_history(&args[1..]),
         Some("account") => run_account(&args[1..]),
+        Some("license") => run_license(&args[1..]),
         Some("capture") => run_capture(&args[1..]),
         Some("plugins") => run_plugins(&args[1..]),
         Some("scan") => run_scan(&args[1..]),
@@ -373,6 +377,70 @@ fn run_capture(args: &[String]) -> ExitCode {
         };
     }
     ExitCode::SUCCESS
+}
+
+fn run_license(args: &[String]) -> ExitCode {
+    use pulpo_core::license;
+    let Some(config) = pulpo_core::git_accounts::app_config_dir() else {
+        eprintln!("error: cannot find the app's config folder");
+        return ExitCode::FAILURE;
+    };
+    let describe = |l: &license::License| {
+        let t = &l.terms;
+        let state = if l.expired {
+            format!("expired on {}", t.expires)
+        } else {
+            format!("valid until {}", t.expires)
+        };
+        let support = if t.priority_support {
+            ", priority support"
+        } else {
+            ""
+        };
+        format!(
+            "Licensed to {} · {} seats · {state}{support} ({})",
+            t.company, t.seats, t.id
+        )
+    };
+    match (args.first().map(String::as_str), args.get(1)) {
+        (None | Some("show"), None) => match license::load(&config) {
+            None => {
+                println!(
+                    "No company licence: personal use. Pulpo is complete and free either way."
+                );
+                ExitCode::SUCCESS
+            }
+            Some(Ok(l)) => {
+                println!("{}", describe(&l));
+                ExitCode::SUCCESS
+            }
+            Some(Err(e)) => {
+                eprintln!("error: the saved licence is not valid: {e}");
+                ExitCode::FAILURE
+            }
+        },
+        (Some("add"), Some(key)) => match license::save(&config, key) {
+            Ok(l) => {
+                println!("{}", describe(&l));
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::FAILURE
+            }
+        },
+        (Some("remove"), None) => match license::remove(&config) {
+            Ok(()) => {
+                println!("Licence removed from this computer.");
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::FAILURE
+            }
+        },
+        _ => usage_error("license: expected [show | add KEY | remove]"),
+    }
 }
 
 fn run_account(args: &[String]) -> ExitCode {

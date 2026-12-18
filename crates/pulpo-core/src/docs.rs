@@ -356,15 +356,7 @@ pub(crate) fn render(
             environments.join("")
         )
     };
-    let date = {
-        let secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or_default();
-        let days = secs / 86_400;
-        let (y, m, d) = civil(days as i64);
-        format!("{y:04}-{m:02}-{d:02}")
-    };
+    let date = today();
     format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{t}</title><style>{STYLE}</style></head><body><div class=\"layout\"><nav><h1>{t}</h1><input id=\"q\" type=\"search\" placeholder=\"Search requests\" aria-label=\"Search requests\">{nav}</nav><main><h2>{t}</h2><p class=\"intro\">{n} requests. Variables like <code>{{{{baseUrl}}}}</code> come from your environment.</p>{env}{main}<footer>Made with Pulpo from the collection on {date}.</footer></main></div><script>{SCRIPT}</script></body></html>\n",
         t = esc(title),
@@ -375,8 +367,18 @@ pub(crate) fn render(
     )
 }
 
+/// Today's date in UTC, `YYYY-MM-DD`.
+pub(crate) fn today() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or_default();
+    let (y, m, d) = civil((secs / 86_400) as i64);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
 /// Days since 1970-01-01 → (year, month, day) (Howard Hinnant's civil_from_days).
-fn civil(days: i64) -> (i64, u32, u32) {
+pub(crate) fn civil(days: i64) -> (i64, u32, u32) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);

@@ -40,6 +40,7 @@ pub mod http;
 pub mod import;
 #[cfg(feature = "keychain")]
 pub mod keychain;
+pub mod license;
 pub mod link;
 pub mod live;
 pub mod load;
