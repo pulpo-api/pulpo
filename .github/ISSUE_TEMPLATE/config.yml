@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions and ideas
+    url: https://github.com/pulpo-api/pulpo/discussions
+    about: Ask how to do something or share an idea before it becomes an issue.
+  - name: Company licence
+    url: https://pulpo-api.github.io/#pricing
+    about: Pulpo is free; companies can support it with a licence that includes priority support.

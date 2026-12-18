@@ -1,0 +1,80 @@
+name: Release
+
+# A tag vX.Y.Z builds the installers of every system, signs the update files with the
+# updater key (secret TAURI_SIGNING_PRIVATE_KEY) and leaves a draft release with
+# latest.json. Publishing the draft is what makes installed copies offer the update.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  PULPO_GITHUB_CLIENT_ID: ${{ vars.PULPO_GITHUB_CLIENT_ID }}
+  PULPO_GITLAB_CLIENT_ID: ${{ vars.PULPO_GITLAB_CLIENT_ID }}
+
+jobs:
+  versions:
+    name: Tag matches the version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: node scripts/check-version.mjs "${GITHUB_REF_NAME#v}"
+
+  installers:
+    name: Installers (${{ matrix.name }})
+    needs: versions
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            os: windows-latest
+            args: ""
+          - name: macOS
+            os: macos-latest
+            args: --target universal-apple-darwin
+          - name: Linux
+            os: ubuntu-22.04
+            args: ""
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libdbus-1-dev pkg-config
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Frontend dependencies
+        working-directory: apps/desktop
+        run: npm ci
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+        with:
+          projectPath: apps/desktop
+          tagName: ${{ github.ref_name }}
+          releaseName: Pulpo ${{ github.ref_name }}
+          releaseBody: See the changes below. Installed copies offer this version once the release is published.
+          releaseDraft: true
+          includeUpdaterJson: true
+          # Only releases sign update files: CI builds have no updater key.
+          args: ${{ matrix.args }} --config src-tauri/tauri.release.conf.json

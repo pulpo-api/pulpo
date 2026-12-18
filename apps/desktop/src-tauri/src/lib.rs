@@ -21,6 +21,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tauri::{Emitter, Manager};
 
+mod updates;
+
 /// Set to stop the running load test.
 #[derive(Default)]
 struct LoadStop(Arc<AtomicBool>);
@@ -29,6 +31,9 @@ struct LoadStop(Arc<AtomicBool>);
 struct CoreInfo {
     version: &'static str,
     protocols: Vec<&'static str>,
+    /// For "Report a bug": the system and processor, nothing about the person.
+    os: &'static str,
+    arch: &'static str,
 }
 
 #[tauri::command]
@@ -36,6 +41,8 @@ fn core_info() -> CoreInfo {
     CoreInfo {
         version: pulpo_core::VERSION,
         protocols: Protocol::ALL.iter().map(|p| p.as_str()).collect(),
+        os: std::env::consts::OS,
+        arch: std::env::consts::ARCH,
     }
 }
 
@@ -1081,6 +1088,49 @@ async fn chain_to_flow(
         Ok((flow.id, pulpo_core::chain::to_text(&chain)))
     })
     .await
+}
+
+/// The company licence on this computer (B12.1): `None` is personal use.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LicenseState {
+    license: Option<pulpo_core::license::License>,
+    /// The saved key is no longer valid.
+    problem: Option<String>,
+}
+
+fn license_dir() -> Result<PathBuf, String> {
+    pulpo_core::git_accounts::app_config_dir()
+        .ok_or_else(|| "cannot find the app's config folder".into())
+}
+
+#[tauri::command]
+async fn license_state() -> Result<LicenseState, String> {
+    let dir = license_dir()?;
+    Ok(match pulpo_core::license::load(&dir) {
+        None => LicenseState {
+            license: None,
+            problem: None,
+        },
+        Some(Ok(l)) => LicenseState {
+            license: Some(l),
+            problem: None,
+        },
+        Some(Err(e)) => LicenseState {
+            license: None,
+            problem: Some(e),
+        },
+    })
+}
+
+#[tauri::command]
+async fn license_add(key: String) -> Result<pulpo_core::license::License, String> {
+    pulpo_core::license::save(&license_dir()?, &key)
+}
+
+#[tauri::command]
+async fn license_remove() -> Result<(), String> {
+    pulpo_core::license::remove(&license_dir()?)
 }
 
 /// Opens a Pulpo or GitHub page in the browser (About dialog).
@@ -2668,6 +2718,8 @@ pub fn run() {
             let _ = window.set_focus();
         }
     }));
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
     builder
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_dialog::init())
@@ -2680,6 +2732,7 @@ pub fn run() {
         .manage(LastFlowRun::default())
         .manage(Captures::default())
         .manage(Pushes::default())
+        .manage(updates::PendingUpdate::default())
         .manage(StartupLinks(std::sync::Mutex::new(links_in(
             std::env::args().skip(1),
         ))))
@@ -2710,6 +2763,11 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             open_window,
             core_info,
+            updates::update_check,
+            updates::update_install,
+            license_state,
+            license_add,
+            license_remove,
             send_http,
             open_workspace,
             init_workspace,

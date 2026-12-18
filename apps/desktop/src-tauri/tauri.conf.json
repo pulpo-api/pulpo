@@ -44,6 +44,15 @@
           "pulpo"
         ]
       }
+    },
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDEyRkJCN0I4RTUxRDRCNEIKUldSTFN4M2x1TGY3RXJOcVY1WjU4cXNIbUJ3RTc5WnNQS1ZuVlRGVEtDRW00VXlhdEppV002T3UK",
+      "endpoints": [
+        "https://github.com/pulpo-api/pulpo/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
     }
   }
 }

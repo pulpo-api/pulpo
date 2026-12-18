@@ -6,6 +6,9 @@ import { bytesToBase64, isBinaryType } from "./responseFiles";
 export interface CoreInfo {
   version: string;
   protocols: string[];
+  /** Desktop only: the system and processor ("windows", "x86_64"). */
+  os?: string;
+  arch?: string;
 }
 
 export interface Header {

@@ -29,10 +29,12 @@ import GitAccountsPanel from "./components/GitAccountsPanel.vue";
 import HistoryPanel from "./components/HistoryPanel.vue";
 import CapturePanel from "./components/CapturePanel.vue";
 import PushPanel from "./components/PushPanel.vue";
+import UpdateNotice from "./components/UpdateNotice.vue";
+import AboutExtras from "./components/AboutExtras.vue";
 import PluginsPanel from "./components/PluginsPanel.vue";
 import OpenApiEditor from "./components/OpenApiEditor.vue";
 import CommandPalette, { type PaletteItem } from "./components/CommandPalette.vue";
-import { AUTHOR, AUTHOR_URL, ISSUES_URL, REPO_URL } from "./about";
+import { AUTHOR, AUTHOR_URL, bugReportUrl, REPO_URL } from "./about";
 import { applyPasted, parsePaste } from "./paste";
 import { LOCALES, locale, setLocale, t, type Locale } from "./i18n";
 import { resolveText } from "./variables";
@@ -58,6 +60,7 @@ import {
   type RunOptions,
   type HistoryEntry as SentEntry,
   type HarFlow,
+  type LicenseState,
 } from "./workspace";
 
 interface Result {
@@ -129,6 +132,12 @@ const gitPanel = ref<InstanceType<typeof GitPanel> | null>(null);
 const showContracts = ref(false);
 const showMock = ref(false);
 const showAbout = ref(false);
+const updates = ref<InstanceType<typeof UpdateNotice> | null>(null);
+/** "Licensed to Acme" in the status bar; nothing for personal use. */
+const licensedTo = ref("");
+function onLicense(state: LicenseState) {
+  licensedTo.value = state.license && !state.license.expired ? state.license.company : "";
+}
 const showPalette = ref(false);
 
 /** Folder names of every request ("Orders / Admin"), for the palette. */
@@ -208,6 +217,11 @@ const paletteItems = computed<PaletteItem[]>(() => {
   else action("layout", "Response next to the request", toggleLayout, "Ctrl+Shift+L");
   if (backend.openWindow && workspace.value) action("window", "New window", () => void openInWindow(selectedId.value || null));
   action("about", "About Pulpo", () => (showAbout.value = true));
+  if (backend.updateCheck) action("update", "Check for updates", () => {
+    showAbout.value = true;
+    void updates.value?.check(false);
+  });
+  action("bug", "Report a bug", () => openLink(bugReportUrl(info.value?.version ?? "", info.value?.os, info.value?.arch)));
   for (const l of LOCALES) {
     if (l.code !== locale.value) {
       // "Language" in English too, for whoever lands in a language they cannot read.
@@ -1821,6 +1835,7 @@ onMounted(async () => {
   window.addEventListener("keydown", onKey);
   window.addEventListener("paste", onPaste);
   info.value = await coreInfo();
+  void backend.licenseState?.().then(onLicense, () => {});
   if (SECONDARY) {
     await openRoot(startup.get("ws") ?? "");
     const request = startup.get("req");
@@ -2182,6 +2197,7 @@ onBeforeUnmount(() => {
         <button class="link-plain" :title="$t('About Pulpo')" @click="showAbout = true">
           {{ $t("Pulpo {0} · by {1}", { 0: info?.version ?? "…", 1: AUTHOR }) }}
         </button>
+        <span v-if="licensedTo" class="muted">{{ $t("Licensed to {0}", { 0: licensedTo }) }}</span>
         <span class="muted">{{ selected.id }}</span>
       </footer>
     </main>
@@ -2222,6 +2238,7 @@ onBeforeUnmount(() => {
       </MenuButton>
     </aside>
 
+    <UpdateNotice ref="updates" />
     <CommandPalette
       v-if="showPalette"
       :items="paletteItems"
@@ -2237,10 +2254,7 @@ onBeforeUnmount(() => {
         <p>
           {{ $t("Made by") }} <button class="link" @click="openLink(AUTHOR_URL)">{{ AUTHOR }}</button>
         </p>
-        <p class="muted small">
-          {{ $t("Found a bug or missing something?") }} <button class="link" @click="openLink(ISSUES_URL)">{{ $t("Tell me on GitHub") }}</button>
-          {{ $t("and I will fix it.") }}
-        </p>
+        <AboutExtras :version="info?.version ?? ''" :os="info?.os" :arch="info?.arch" :updates="updates" @open="openLink" @license="onLicense" />
         <p class="muted small">
           {{ $t("MIT or Apache-2.0 ·") }} <button class="link" @click="openLink(REPO_URL)">{{ $t("Source code") }}</button>
         </p>

@@ -554,6 +554,31 @@ export interface OpenApiCheck {
   operations: OpenApiOperation[];
 }
 
+/** A newer Pulpo found in the GitHub releases. */
+export interface UpdateInfo {
+  version: string;
+  current: string;
+  notes: string;
+  date: string | null;
+}
+
+/** A company licence, checked without a connection; it never blocks anything. */
+export interface License {
+  id: string;
+  company: string;
+  seats: number;
+  issued: string;
+  expires: string;
+  prioritySupport: boolean;
+  expired: boolean;
+}
+
+export interface LicenseState {
+  license: License | null;
+  /** The saved key is no longer valid. */
+  problem: string | null;
+}
+
 export interface Flow {
   id: string;
   version: number;
@@ -1082,6 +1107,15 @@ export interface WorkspaceBackend {
   syncStatus?(root: string): Promise<({ Ok: Drift } | { Err: string })[]>;
   /** Opens a GitHub or Pulpo page in the system browser. */
   openLink?(url: string): Promise<void>;
+  /** Desktop only: a newer Pulpo in the GitHub releases (null: this is the newest). */
+  updateCheck?(): Promise<UpdateInfo | null>;
+  /** Desktop only: downloads and installs what updateCheck found, then restarts. */
+  updateInstall?(): Promise<void>;
+  /** Desktop only: the company licence on this computer (B12.1). */
+  licenseState?(): Promise<LicenseState>;
+  licenseAdd?(key: string): Promise<License>;
+  licenseRemove?(): Promise<void>;
+  onUpdateProgress?(handler: (progress: { downloaded: number; total: number | null }) => void): Promise<() => void>;
   /** Desktop only: the OpenAPI editor (checks against the official schema, reads and saves the file). */
   openapiCheck?(text: string): Promise<OpenApiCheck>;
   contractRead?(root: string, contract: string): Promise<string>;
@@ -1456,6 +1490,15 @@ const tauriBackend: WorkspaceBackend = {
   pushListen: (root, environmentId) => invoke<boolean>("push_listen", { root, environmentId: environmentId || null }),
   pushForget: (root, fcmEnvironment) => invoke<void>("push_forget", { root, fcmEnvironment }),
   pushClear: (root) => invoke<void>("push_clear", { root }),
+  licenseState: () => invoke<LicenseState>("license_state"),
+  licenseAdd: (key) => invoke<License>("license_add", { key }),
+  licenseRemove: () => invoke<void>("license_remove"),
+  updateCheck: () => invoke<UpdateInfo | null>("update_check"),
+  updateInstall: () => invoke<void>("update_install"),
+  async onUpdateProgress(handler) {
+    const { listen } = await import("@tauri-apps/api/event");
+    return listen<{ downloaded: number; total: number | null }>("update-progress", (event) => handler(event.payload));
+  },
   pushSendTest: (root, payload) => invoke<number>("push_send_test", { root, payload }),
   async onPush(handler) {
     const { listen } = await import("@tauri-apps/api/event");
