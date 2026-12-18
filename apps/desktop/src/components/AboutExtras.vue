@@ -14,6 +14,17 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ open: [url: string]; license: [state: LicenseState] }>();
 
+/** The engine's licence messages, in the person's language. */
+function licenseError(e: unknown): string {
+  const text = String(e);
+  const known: Record<string, string> = {
+    "This is not a Pulpo licence key: it starts with PULPO1-": t("This is not a Pulpo licence key: it starts with PULPO1-"),
+    "The licence key is cut: copy all of it": t("The licence key is cut: copy all of it"),
+    "This licence key was not issued by Pulpo or was changed": t("This licence key was not issued by Pulpo or was changed"),
+  };
+  return known[text] ?? text;
+}
+
 const state = ref<LicenseState | null>(null);
 const adding = ref(false);
 const key = ref("");
@@ -57,7 +68,7 @@ async function add() {
     adding.value = false;
     key.value = "";
   } catch (e) {
-    problem.value = String(e);
+    problem.value = licenseError(e);
   }
 }
 
@@ -127,7 +138,7 @@ onMounted(loadLicense);
             · <button class="link" @click="adding = true">{{ $t("I have a key") }}</button>
           </template>
         </p>
-        <p v-if="state?.problem" class="error">{{ $t("The saved licence is not valid: {0}", { 0: state.problem }) }}</p>
+        <p v-if="state?.problem" class="error">{{ $t("The saved licence is not valid: {0}", { 0: licenseError(state.problem) }) }}</p>
         <div v-if="adding" class="add">
           <textarea v-model="key" rows="3" spellcheck="false" placeholder="PULPO1-…" :aria-label="$t('Licence key')"></textarea>
           <div class="row">
@@ -180,6 +191,14 @@ onMounted(loadLicense);
 .license > .link-plain {
   align-self: flex-start;
   font-size: 12px;
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  color: var(--muted);
+}
+.license > .link-plain:hover {
+  color: var(--accent);
 }
 textarea {
   width: 100%;

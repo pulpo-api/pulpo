@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
+import { t } from "../i18n";
 import { backend, type UpdateInfo } from "../workspace";
 
 /** Off: Pulpo does not look for updates when it starts (About still can). */
@@ -40,7 +41,8 @@ async function check(quiet = false) {
     open.value = !quiet || localStorage.getItem(SKIP_KEY) !== found.value.version;
   } catch (e) {
     phase.value = quiet ? "idle" : "error";
-    problem.value = String(e);
+    // No published release yet: GitHub answers 404 for latest.json.
+    problem.value = /valid release JSON/i.test(String(e)) ? t("No version has been published yet") : String(e);
   }
 }
 
@@ -146,6 +148,14 @@ defineExpose({
 }
 .update-actions .link-plain {
   margin-right: auto;
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  color: var(--muted);
+}
+.update-actions .link-plain:hover {
+  color: var(--accent);
 }
 .error {
   color: var(--m-delete);

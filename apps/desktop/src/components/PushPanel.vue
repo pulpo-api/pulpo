@@ -4,6 +4,17 @@ import { t } from "../i18n";
 import { backend, type PushMessage, type PushState } from "../workspace";
 
 const props = defineProps<{ root: string; collection: string; environmentId: string; environmentName: string }>();
+
+const NO_FIREBASE = "the environment has no Firebase config: add a firebaseConfig variable (the JSON of the Firebase console) or ";
+/** The engine's Firebase messages, in the person's language. */
+const firebaseProblemText = computed(() => {
+  const p = state.value?.firebaseProblem ?? "";
+  if (p.startsWith("choose an environment")) return t("Choose an environment: each one points to its Firebase project");
+  if (p.startsWith(NO_FIREBASE)) {
+    return t("The environment has no Firebase config: add a firebaseConfig variable (the JSON of the Firebase console) or {0}", { 0: p.slice(NO_FIREBASE.length) });
+  }
+  return p;
+});
 const emit = defineEmits<{ close: [] }>();
 
 const state = ref<PushState | null>(null);
@@ -189,7 +200,7 @@ const pretty = (value: unknown) => (typeof value === "string" ? value : JSON.str
             <button class="primary" :disabled="!!busy" @click="registerFcm">{{ busy === "fcm" ? $t("Registering…") : $t("Register in Firebase") }}</button>
           </div>
         </template>
-        <p v-else class="muted small">{{ state.firebaseProblem }}</p>
+        <p v-else class="muted small">{{ firebaseProblemText }}</p>
 
         <p v-if="problem" class="warn">{{ problem }}</p>
         <p v-if="note" class="muted small">{{ note }}</p>
