@@ -165,9 +165,9 @@ footer.bottom { padding: 32px 0 48px; text-align: center; color: var(--muted); f
 </footer>
 
 <script>
-// Payment links. TropiPay for licences and donations; PayPal (paypal.me) only as a second
+// Payment links. TropiPay for licences and donations; PayPal (donate button) only as a second
 // way to donate. Empty: the TropiPay buttons go to Discussions and PayPal is hidden.
-const PAY = { licence: "", donate: "", paypal: "" };
+const PAY = { licence: "", donate: "", paypal: "https://www.paypal.com/donate/?hosted_button_id=PU2BBESJL8RFS" };
 for (const a of document.querySelectorAll("[data-pay]")) {
   const url = PAY[a.dataset.pay];
   if (url) a.href = url;
