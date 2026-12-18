@@ -44,6 +44,8 @@ section > .wrap > p.lead { text-align: center; color: var(--muted); max-width: 6
 .plan ul { padding-left: 18px; margin: 12px 0 18px; color: var(--muted); font-size: 15px; }
 .plan.featured { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .plan .btn { width: 100%; text-align: center; }
+.seats { display: block; font-size: 14px; color: var(--muted); margin-bottom: 10px; }
+.seats select { display: block; width: 100%; margin-top: 6px; padding: 9px 10px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface); color: var(--text); font: inherit; }
 table { width: 100%; border-collapse: collapse; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; font-size: 15px; }
 th, td { padding: 10px 12px; border-bottom: 1px solid var(--border); text-align: center; }
 th:first-child, td:first-child { text-align: left; }
@@ -109,10 +111,19 @@ footer.bottom { padding: 32px 0 48px; text-align: center; color: var(--muted); f
       </div>
       <div class="card plan featured">
         <h3>Company licence</h3>
-        <div class="price">39 USD <small>per person / year</small></div>
+        <div class="price">36 EUR <small>per person / year</small></div>
+        <p class="small" style="margin:-6px 0 10px">About 39 USD</p>
         <ul><li>Every feature, same app</li><li>Priority support: your bugs go first</li><li>A signed key, checked offline</li></ul>
-        <a class="btn primary" data-pay="licence" href="https://github.com/pulpo-api/pulpo/discussions">Buy a licence</a>
-        <p class="small" style="margin-top:8px">Paid with TropiPay (card). You get the key by e-mail.</p>
+        <label class="seats">How many people?
+          <select id="seats">
+            <option value="1">1 person · 36 EUR</option>
+            <option value="5">Up to 5 people · 180 EUR</option>
+            <option value="10" selected>Up to 10 people · 360 EUR</option>
+            <option value="25">Up to 25 people · 900 EUR</option>
+          </select>
+        </label>
+        <a class="btn primary" id="buy" href="https://github.com/pulpo-api/pulpo/issues/new?title=Company+licence">Buy a licence</a>
+        <p class="small" style="margin-top:8px">Paid with TropiPay (card). You get the key by e-mail. More than 25 people? <a href="https://github.com/pulpo-api/pulpo/issues/new?title=Licence+for+more+than+25+people">Write to me</a>.</p>
       </div>
       <div class="card plan">
         <h3>Donate</h3>
@@ -135,7 +146,7 @@ footer.bottom { padding: 32px 0 48px; text-align: center; color: var(--muted); f
           <tr><th></th><th class="pulpo">Pulpo</th><th>Postman</th><th>Insomnia</th><th>Bruno</th><th>Yaak</th><th>Hoppscotch</th></tr>
         </thead>
         <tbody>
-          <tr><td>Paid plan, per person / year</td><td class="pulpo">39 USD</td><td>228 USD</td><td>144 USD</td><td>72 USD</td><td>79–149 USD</td><td>72 USD</td></tr>
+          <tr><td>Paid plan, per person / year</td><td class="pulpo">≈ 39 USD (36 EUR)</td><td>228 USD</td><td>144 USD</td><td>72 USD</td><td>79–149 USD</td><td>72 USD</td></tr>
           <tr><td>All features free</td><td class="pulpo yes">✓</td><td>–</td><td>–</td><td>–</td><td>Personal use</td><td>–</td></tr>
           <tr><td>Open source</td><td class="pulpo yes">✓</td><td>–</td><td class="yes">✓</td><td class="yes">✓</td><td class="yes">✓</td><td class="yes">✓</td></tr>
           <tr><td>No account needed</td><td class="pulpo yes">✓</td><td>–</td><td class="yes">✓</td><td class="yes">✓</td><td class="yes">✓</td><td class="yes">✓</td></tr>
@@ -165,9 +176,20 @@ footer.bottom { padding: 32px 0 48px; text-align: center; color: var(--muted); f
 </footer>
 
 <script>
-// Payment links. TropiPay for licences and donations; PayPal (donate button) only as a second
+// Payment links. TropiPay: one fixed-amount link per licence pack (EUR only) and an open-amount
+// donation page; PayPal (donate button) only as a second
 // way to donate. Empty: the TropiPay buttons go to Discussions and PayPal is hidden.
-const PAY = { licence: "", donate: "https://tppay.me/okX08tDMDGJEcrDC7epLp9", paypal: "https://www.paypal.com/donate/?hosted_button_id=PU2BBESJL8RFS" };
+const LICENCE = {
+  1: "https://tppay.me/QOGcFsbHrUCXhHM4nBiJSP",
+  5: "https://tppay.me/AfRmwkvJUGtplnT8WauycT",
+  10: "https://tppay.me/TqHSjiRuPUhIAcgPpi0bhR",
+  25: "https://tppay.me/tQBKgW3lNOVhecB03bqDkD",
+};
+const seats = document.getElementById("seats"), buy = document.getElementById("buy");
+const pick = () => { buy.href = LICENCE[seats.value]; };
+seats.addEventListener("change", pick);
+pick();
+const PAY = { donate: "https://tppay.me/okX08tDMDGJEcrDC7epLp9", paypal: "https://www.paypal.com/donate/?hosted_button_id=PU2BBESJL8RFS" };
 for (const a of document.querySelectorAll("[data-pay]")) {
   const url = PAY[a.dataset.pay];
   if (url) a.href = url;
