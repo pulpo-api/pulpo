@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/pulpo-core", "crates/pulpo-cli", "apps/desktop/src-tauri"]
 
 [workspace.package]
-version = "0.0.1"
+version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/pulpo-api/pulpo"
@@ -12,7 +12,7 @@ authors = ["Alejandro Hernández Rodríguez"]
 rust-version = "1.85"
 
 [workspace.dependencies]
-pulpo-core = { path = "crates/pulpo-core", version = "0.0.1" }
+pulpo-core = { path = "crates/pulpo-core", version = "0.1.0" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = "1"
