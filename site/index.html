@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pulpo · the free API client that lives in git</title>
+<meta name="description" content="Free, open source, multi-protocol API client. Collections are plain files in your repository; no account, no cloud.">
+<link rel="icon" href="pulpo.svg" type="image/svg+xml">
+<style>
+:root {
+  --bg: #f6f7fb; --surface: #fff; --border: #e2e5ee; --text: #1c2030; --muted: #6b7185;
+  --accent: #ff6b57; --accent-soft: rgba(255,107,87,.12); --ok: #1f9d68;
+  --sans: Inter, "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #0f1117; --surface: #171a23; --border: #2a2f3d; --text: #e6e8ef; --muted: #9aa0b4; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; font: 16px/1.55 var(--sans); background: var(--bg); color: var(--text); }
+a { color: var(--accent); }
+.wrap { max-width: 1040px; margin: 0 auto; padding: 0 20px; }
+header.top { display: flex; align-items: center; justify-content: space-between; padding: 18px 0; }
+header.top .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 20px; color: inherit; text-decoration: none; }
+header.top nav { display: flex; gap: 18px; font-size: 15px; flex-wrap: wrap; }
+header.top nav a { color: var(--muted); text-decoration: none; }
+header.top nav a:hover { color: var(--accent); }
+.hero { text-align: center; padding: 56px 0 40px; }
+.hero h1 { font-size: clamp(30px, 5vw, 48px); line-height: 1.15; margin: 16px 0 12px; }
+.hero p { color: var(--muted); font-size: 19px; max-width: 640px; margin: 0 auto 26px; }
+.btn { display: inline-block; padding: 11px 20px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface); color: var(--text); text-decoration: none; font-weight: 600; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn:hover { filter: brightness(1.05); }
+.row { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+.small { font-size: 14px; color: var(--muted); }
+section { padding: 44px 0; }
+section h2 { font-size: 28px; margin: 0 0 8px; text-align: center; }
+section > .wrap > p.lead { text-align: center; color: var(--muted); max-width: 680px; margin: 0 auto 28px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 20px; }
+.card h3 { margin: 0 0 6px; font-size: 17px; }
+.card p { margin: 0; color: var(--muted); font-size: 15px; }
+.price { font-size: 34px; font-weight: 700; margin: 8px 0 2px; }
+.price small { font-size: 15px; color: var(--muted); font-weight: 500; }
+.plan ul { padding-left: 18px; margin: 12px 0 18px; color: var(--muted); font-size: 15px; }
+.plan.featured { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.plan .btn { width: 100%; text-align: center; }
+table { width: 100%; border-collapse: collapse; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; font-size: 15px; }
+th, td { padding: 10px 12px; border-bottom: 1px solid var(--border); text-align: center; }
+th:first-child, td:first-child { text-align: left; }
+thead th { background: var(--accent-soft); }
+td.pulpo, th.pulpo { font-weight: 700; }
+.scroll { overflow-x: auto; }
+.yes { color: var(--ok); }
+footer.bottom { padding: 32px 0 48px; text-align: center; color: var(--muted); font-size: 14px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <a class="brand" href="#"><img src="pulpo.svg" width="32" height="32" alt=""> Pulpo</a>
+    <nav>
+      <a href="#features">Features</a>
+      <a href="#pricing">Pricing</a>
+      <a href="#compare">Compare</a>
+      <a href="#support">Support</a>
+      <a href="https://github.com/pulpo-api/pulpo">GitHub</a>
+    </nav>
+  </header>
+</div>
+
+<div class="wrap hero">
+  <img src="pulpo.svg" width="96" height="96" alt="Pulpo logo">
+  <h1>Point it at your repo.<br>Your API collection writes itself.</h1>
+  <p>A free, open source API client for REST, GraphQL, gRPC, WebSocket, SOAP, SSE and MQTT. Collections are plain files in git. No account, no cloud.</p>
+  <div class="row">
+    <a class="btn primary" href="https://github.com/pulpo-api/pulpo/releases/latest">Download for Windows, macOS or Linux</a>
+    <a class="btn" href="https://github.com/pulpo-api/pulpo">Source code</a>
+  </div>
+  <p class="small" style="margin-top:14px">MIT or Apache-2.0 · Updates itself · English, Español, Português, Français, Deutsch, Italiano, 中文, 日本語</p>
+</div>
+
+<section id="features">
+  <div class="wrap">
+    <h2>What it does</h2>
+    <p class="lead">Everything is included for everyone. Nothing is held back for a paid plan.</p>
+    <div class="grid">
+      <div class="card"><h3>Lives in git</h3><p>Requests are YAML files next to your code. Branches, pull requests and diffs you can review.</p></div>
+      <div class="card"><h3>From your code</h3><p>Scans routes, controllers and contracts (OpenAPI, WSDL, .proto, GraphQL) and keeps the collection in step after every pull.</p></div>
+      <div class="card"><h3>Many protocols</h3><p>REST, GraphQL, gRPC, WebSocket, Socket.IO, SOAP, SSE and MQTT in one app.</p></div>
+      <div class="card"><h3>Flows and tests</h3><p>Chain requests, wait, check and save values. Run them in CI with the CLI or the GitHub Action.</p></div>
+      <div class="card"><h3>Mock server and docs</h3><p>Serve your saved examples locally and publish HTML docs on GitHub Pages.</p></div>
+      <div class="card"><h3>Push notifications</h3><p>Receive Web Push and Firebase pushes your backend sends, without a phone, and wait for them in flows.</p></div>
+      <div class="card"><h3>Your own AI</h3><p>Chat with your own key or a local model, or let Claude Code, Cursor and others use the collection over MCP.</p></div>
+      <div class="card"><h3>Secrets stay home</h3><p>Tokens and keys live in your system keychain, never in the repository and never sent to the AI.</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="pricing">
+  <div class="wrap">
+    <h2>Pricing</h2>
+    <p class="lead">Pulpo is complete and free. Companies that use it can buy a licence: it is on trust, it never blocks anything, and it pays for the time spent fixing bugs.</p>
+    <div class="grid">
+      <div class="card plan">
+        <h3>Personal and open source</h3>
+        <div class="price">Free</div>
+        <ul><li>Every feature</li><li>Bug fixes through GitHub Issues</li><li>No account, no time limit</li></ul>
+        <a class="btn" href="https://github.com/pulpo-api/pulpo/releases/latest">Download</a>
+      </div>
+      <div class="card plan featured">
+        <h3>Company licence</h3>
+        <div class="price">39 USD <small>per person / year</small></div>
+        <ul><li>Every feature, same app</li><li>Priority support: your bugs go first</li><li>A signed key, checked offline</li></ul>
+        <a class="btn primary" data-pay="licence" href="https://github.com/pulpo-api/pulpo/discussions">Buy a licence</a>
+        <p class="small" style="margin-top:8px">Paid with TropiPay (card). You get the key by e-mail.</p>
+      </div>
+      <div class="card plan">
+        <h3>Donate</h3>
+        <div class="price">Any amount</div>
+        <ul><li>Keeps Pulpo free for everyone</li><li>One-off, no account needed</li></ul>
+        <a class="btn" data-pay="donate" href="https://github.com/pulpo-api/pulpo/discussions">Donate</a>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="compare">
+  <div class="wrap">
+    <h2>How it compares</h2>
+    <p class="lead">Lowest paid price each tool lists for a team member, per year, as shown on their sites in December 2026. Something wrong? <a href="https://github.com/pulpo-api/pulpo/discussions">Tell us</a>.</p>
+    <div class="scroll">
+      <table>
+        <thead>
+          <tr><th></th><th class="pulpo">Pulpo</th><th>Postman</th><th>Insomnia</th><th>Bruno</th><th>Yaak</th><th>Hoppscotch</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Paid plan, per person / year</td><td class="pulpo">39 USD</td><td>228 USD</td><td>144 USD</td><td>72 USD</td><td>79–149 USD</td><td>72 USD</td></tr>
+          <tr><td>All features free</td><td class="pulpo yes">✓</td><td>–</td><td>–</td><td>–</td><td>Personal use</td><td>–</td></tr>
+          <tr><td>Open source</td><td class="pulpo yes">✓</td><td>–</td><td class="yes">✓</td><td class="yes">✓</td><td class="yes">✓</td><td class="yes">✓</td></tr>
+          <tr><td>No account needed</td><td class="pulpo yes">✓</td><td>–</td><td class="yes">✓</td><td class="yes">✓</td><td class="yes">✓</td><td class="yes">✓</td></tr>
+          <tr><td>Collection as files in your git repo</td><td class="pulpo yes">✓</td><td>Partly</td><td>Git Sync</td><td class="yes">✓</td><td class="yes">✓</td><td>–</td></tr>
+          <tr><td>Collection built from your code</td><td class="pulpo yes">✓</td><td>From OpenAPI</td><td>From OpenAPI</td><td>From OpenAPI</td><td>From OpenAPI</td><td>From OpenAPI</td></tr>
+          <tr><td>Receives push notifications</td><td class="pulpo yes">✓</td><td>–</td><td>–</td><td>–</td><td>–</td><td>–</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section id="support">
+  <div class="wrap">
+    <h2>Support</h2>
+    <p class="lead">Free channels, answered by the person who makes Pulpo.</p>
+    <div class="grid">
+      <div class="card"><h3>Found a bug?</h3><p>In the app, About → Report a bug opens the form with the version and system filled in. Or <a href="https://github.com/pulpo-api/pulpo/issues/new/choose">open an issue</a>.</p></div>
+      <div class="card"><h3>A question or an idea</h3><p>Ask in <a href="https://github.com/pulpo-api/pulpo/discussions">GitHub Discussions</a>.</p></div>
+      <div class="card"><h3>Companies</h3><p>A licence puts your bugs first. Add the key in About; it is checked on your computer, nothing is sent anywhere.</p></div>
+    </div>
+  </div>
+</section>
+
+<footer class="bottom">
+  Made by <a href="https://github.com/ahrodriguez1163">Alejandro Hernández Rodríguez</a> · MIT or Apache-2.0
+</footer>
+
+<script>
+// Payment links (TropiPay). Empty: the buttons go to Discussions to ask.
+const PAY = { licence: "", donate: "" };
+for (const a of document.querySelectorAll("[data-pay]")) {
+  const url = PAY[a.dataset.pay];
+  if (url) a.href = url;
+}
+</script>
+</body>
+</html>
