@@ -117,7 +117,7 @@ footer.bottom { padding: 32px 0 48px; text-align: center; color: var(--muted); f
       <div class="card plan">
         <h3>Donate</h3>
         <div class="price">Any amount</div>
-        <ul><li>Keeps Pulpo free for everyone</li><li>One-off, no account needed</li></ul>
+        <ul><li>Keeps Pulpo free for everyone</li><li>You choose the amount; card, no account needed</li><li>Paid in EUR with TropiPay</li></ul>
         <a class="btn" data-pay="donate" href="https://github.com/pulpo-api/pulpo/discussions">Donate</a>
         <p class="small" data-pay-only="paypal" hidden style="margin-top:8px;text-align:center">or <a data-pay="paypal" href="#">donate with PayPal</a></p>
       </div>
@@ -167,7 +167,7 @@ footer.bottom { padding: 32px 0 48px; text-align: center; color: var(--muted); f
 <script>
 // Payment links. TropiPay for licences and donations; PayPal (donate button) only as a second
 // way to donate. Empty: the TropiPay buttons go to Discussions and PayPal is hidden.
-const PAY = { licence: "", donate: "", paypal: "https://www.paypal.com/donate/?hosted_button_id=PU2BBESJL8RFS" };
+const PAY = { licence: "", donate: "https://tppay.me/okX08tDMDGJEcrDC7epLp9", paypal: "https://www.paypal.com/donate/?hosted_button_id=PU2BBESJL8RFS" };
 for (const a of document.querySelectorAll("[data-pay]")) {
   const url = PAY[a.dataset.pay];
   if (url) a.href = url;
