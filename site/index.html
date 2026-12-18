@@ -119,6 +119,7 @@ footer.bottom { padding: 32px 0 48px; text-align: center; color: var(--muted); f
         <div class="price">Any amount</div>
         <ul><li>Keeps Pulpo free for everyone</li><li>One-off, no account needed</li></ul>
         <a class="btn" data-pay="donate" href="https://github.com/pulpo-api/pulpo/discussions">Donate</a>
+        <p class="small" data-pay-only="paypal" hidden style="margin-top:8px;text-align:center">or <a data-pay="paypal" href="#">donate with PayPal</a></p>
       </div>
     </div>
   </div>
@@ -164,11 +165,15 @@ footer.bottom { padding: 32px 0 48px; text-align: center; color: var(--muted); f
 </footer>
 
 <script>
-// Payment links (TropiPay). Empty: the buttons go to Discussions to ask.
-const PAY = { licence: "", donate: "" };
+// Payment links. TropiPay for licences and donations; PayPal (paypal.me) only as a second
+// way to donate. Empty: the TropiPay buttons go to Discussions and PayPal is hidden.
+const PAY = { licence: "", donate: "", paypal: "" };
 for (const a of document.querySelectorAll("[data-pay]")) {
   const url = PAY[a.dataset.pay];
   if (url) a.href = url;
+}
+for (const el of document.querySelectorAll("[data-pay-only]")) {
+  el.hidden = !PAY[el.dataset.payOnly];
 }
 </script>
 </body>
